@@ -28,6 +28,11 @@ public final class BedrockChunkPreparation implements AutoCloseable {
     private final Map<Key, CompletableFuture<PreparedChunk>> inFlight = new HashMap<>();
     private final LinkedHashMap<Key, PreparedChunk> cache = new LinkedHashMap<>(16, 0.75f, true);
     private long cachedBytes;
+    private int remaining = Integer.MAX_VALUE;
+
+    public synchronized void beginTick() { remaining = 64; }
+    public int queued() { return workers.getQueue().size(); }
+    public int active() { return workers.getActiveCount(); }
 
     public BedrockChunkPreparation(BedrockBlockRuntimeRegistry runtimeIds) {
         this(runtimeIds, Math.clamp(Runtime.getRuntime().availableProcessors() - 2, 1, 4),
@@ -60,7 +65,8 @@ public final class BedrockChunkPreparation implements AutoCloseable {
             cache.remove(key);
             cachedBytes -= cached.batchLength();
         }
-        if (workers.getQueue().remainingCapacity() <= JOIN_QUEUE_RESERVE) return null;
+        if (remaining == 0 || workers.getQueue().remainingCapacity() <= JOIN_QUEUE_RESERVE) return null;
+        remaining--;
         var result = new CompletableFuture<PreparedChunk>();
         inFlight.put(key, result);
         workers.execute(() -> prepare(key, result));

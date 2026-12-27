@@ -67,6 +67,7 @@ final class SessionTravel {
                  Consumer<Boolean> result) {
         var trip = reserve(actor, target, origin, result);
         if (trip == null) {
+            if (target != null) com.jaiden.steorra.core.TimingsProfiler.transferFailed(target.name());
             result.accept(false);
             return;
         }
@@ -118,6 +119,8 @@ final class SessionTravel {
             retain(target, trip.spawn);
         }
         PortalLink prepared = null;
+        String label = "World " + target.name() + " transfer preparation";
+        com.jaiden.steorra.core.TimingsProfiler.startSection(label);
         try {
             var link = trip.origin == null ? null : PortalLink.resolve(target, trip.origin, previous);
             var center = link == null ? trip.spawn : link.feet();
@@ -134,6 +137,7 @@ final class SessionTravel {
         } catch (RuntimeException failure) {
             System.err.println("[Travel] Cannot prepare " + target.name() + ": " + failure);
         } finally {
+            com.jaiden.steorra.core.TimingsProfiler.endSection(label);
             release(target, trip.spawn);
         }
         var ready = prepared;
@@ -285,6 +289,7 @@ final class SessionTravel {
             release(trip.target, trip.spawn);
             active = null;
         }
+        if (!success) com.jaiden.steorra.core.TimingsProfiler.transferFailed(trip.target.name());
         trip.result.accept(success);
     }
 }
