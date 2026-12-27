@@ -296,7 +296,7 @@ public final class RakNetSession implements BedrockTransport {
         boolean split = (flags & 0x10) != 0;
         int bitLength = buffer.readUnsignedShort();
         int byteLength = (bitLength + 7) >>> 3;
-        if (byteLength < 0 || byteLength > MAX_REASSEMBLED_BYTES) {
+        if (byteLength > buffer.readableBytes()) {
             throw new IllegalArgumentException("Invalid RakNet frame length " + byteLength);
         }
 

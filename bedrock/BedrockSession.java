@@ -168,9 +168,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.function.Consumer;
 
 public final class BedrockSession implements BlockChangeListener, BlockBreakProgressListener {
+    private static final AtomicLongFieldUpdater<BedrockSession> LOCATION_EPOCH =
+            AtomicLongFieldUpdater.newUpdater(BedrockSession.class, "locationEpoch");
     private static final int MAX_PACKET_SIZE = 8 * 1024 * 1024;
     private static final int MAX_PACKETS_PER_BATCH = 1024;
     private static final long CORRECTION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(125);
@@ -1593,21 +1596,26 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
     private void settleWindow(int width, boolean syncClient) {
         List<BuildingInventory.Stack> overflow;
-        synchronized (player) {
-            if (player.closed()) return;
-            var snapshot = player.inventory();
-            var result = snapshot.closeWindow(width, syncClient && player.alive() && storage != null && !currentWorld.closed());
+        final var actor = player;
+        final var destination = storage;
+        if (actor == null) return;
+        synchronized (actor) {
+            if (actor != player || destination != storage || actor.closed()) return;
+            var snapshot = actor.inventory();
+            var result = snapshot.closeWindow(width, syncClient && actor.alive() && destination != null && !currentWorld.closed());
             var next = result.inventory();
-            if (next == snapshot || !player.commitInventory(snapshot, player.gameMode(),
+            if (next == snapshot || !actor.commitInventory(snapshot, actor.gameMode(),
                     next.contents(), next.equipment())) return;
             overflow = result.overflow();
         }
-        for (var stack : overflow) {
-            storage.drop(stack, player.x(), player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.15F, player.z());
+        if (destination != null) {
+            for (var stack : overflow) {
+                destination.drop(stack, actor.x(), actor.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.15F, actor.z());
+            }
         }
-        if (syncClient) {
+        if (syncClient && actor == player) {
             sendBuildingInventory(false);
-            sendCursor(player.activeInventory());
+            sendCursor(actor.activeInventory());
             publishPlayerState();
         }
     }
@@ -2207,33 +2215,38 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private void collectNearbyDrops() {
         if (!canUseInventory()) return;
         boolean pickedUp = false;
-        synchronized (storage) {
+        final var source = storage;
+        final var collector = player;
+        if (source == null || collector == null) return;
+        synchronized (source) {
             long now = System.currentTimeMillis();
-            for (var drop : storage.drops()) {
-                if (!storage.available(drop, now)) continue;
-                float x = drop.x() - player.x();
-                float y = drop.y() - (player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET);
-                float z = drop.z() - player.z();
+            for (var drop : source.drops()) {
+                if (storage != source || player != collector) break;
+                if (!source.available(drop, now)) continue;
+                float x = drop.x() - collector.x();
+                float y = drop.y() - (collector.y() - BedrockProtocol.PLAYER_POSITION_OFFSET);
+                float z = drop.z() - collector.z();
                 if (x * x + y * y + z * z > 1.0F) continue;
-                int mode = player.gameMode();
-                var snapshot = player.inventory();
+                int mode = collector.gameMode();
+                var snapshot = collector.inventory();
                 var insertion = snapshot.contents().insert(drop.stack());
                 if (insertion.remainder().equals(drop.stack())) continue;
                 if (eventBus != null) {
                     var pickedStack = drop.stack().withCount(drop.stack().count() - insertion.remainder().count());
-                    var pickup = new PlayerItemPickupEvent(player, drop.id(), pickedStack);
+                    var pickup = new PlayerItemPickupEvent(collector, drop.id(), pickedStack);
                     eventBus.call(pickup);
                     if (pickup.isCancelled()) continue;
-                    var inventoryPickup = new InventoryPickupEvent(player, drop.id(), pickedStack);
+                    var inventoryPickup = new InventoryPickupEvent(collector, drop.id(), pickedStack);
                     eventBus.call(inventoryPickup);
                     if (inventoryPickup.isCancelled()) continue;
                 }
 
-                if (!storage.available(drop, System.currentTimeMillis()) || !buildingReady()
-                        || !player.commitInventory(snapshot, mode, insertion.inventory(), snapshot.equipment())) continue;
-                storage.collect(drop, insertion.remainder());
+                if (storage != source || player != collector
+                        || !source.available(drop, System.currentTimeMillis()) || !buildingReady()
+                        || !collector.commitInventory(snapshot, mode, insertion.inventory(), snapshot.equipment())) continue;
+                source.collect(drop, insertion.remainder());
                 if (insertion.remainder().count() == 0 && visibleDrops.containsKey(drop.id())) {
-                    sendPacket(new BedrockInventory.TakeItem(drop.id(), player.entityRuntimeId()), true);
+                    sendPacket(new BedrockInventory.TakeItem(drop.id(), collector.entityRuntimeId()), true);
                 }
                 pickedUp = true;
             }
@@ -2328,9 +2341,9 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
     private void handleItemUse(BedrockInventory.ItemUse use, float yaw, float pitch, boolean crouching) {
         if (!buildingReady() || use == null) return;
+        var block = use.clickedBlock();
+        var clicked = block == null ? null : new BlockPosition(block.x(), block.y(), block.z());
         if (eventBus != null) {
-            var clicked = use.clickedBlock() == null ? null : new BlockPosition(use.clickedBlock().x(),
-                    use.clickedBlock().y(), use.clickedBlock().z());
             var event = new PlayerItemUseEvent(player, use.item().itemId(), use.slot(),
                     use.action() == BedrockInventory.ItemUse.USE_IN_AIR ? "AIR" : "BLOCK", clicked);
             eventBus.call(event);
@@ -2358,8 +2371,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             else handleFoodUse(use, System.nanoTime());
             return;
         }
-        if (use.action() != BedrockInventory.ItemUse.PLACE) return;
-        var clicked = new BlockPosition(use.clickedBlock().x(), use.clickedBlock().y(), use.clickedBlock().z());
+        if (use.action() != BedrockInventory.ItemUse.PLACE || clicked == null) return;
         if (canUseInventory() && !crouching && BedrockBuilding.inReach(player, clicked)) {
             var clickedState = BlockAttachments.state(currentWorld, clicked);
             String identifier = clickedState.identifier();
@@ -2447,8 +2459,9 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             var state = BlockAttachments.state(currentWorld, clicked);
             int age = Crop.age(state);
             boolean applied = false;
-            if (age >= 0 && age < Crop.MATURE && allowInteract(clicked, state)) {
-                var grown = Crop.fromBlock(state.identifier()).state(currentWorld.blockStates(), Math.min(age + 3, Crop.MATURE));
+            var plantedCrop = Crop.fromBlock(state.identifier());
+            if (plantedCrop != null && age >= 0 && age < Crop.MATURE && allowInteract(clicked, state)) {
+                var grown = plantedCrop.state(currentWorld.blockStates(), Math.min(age + 3, Crop.MATURE));
                 var event = new BlockGrowEvent(currentWorld, clicked, state, grown);
                 if (eventBus != null) eventBus.call(event);
                 applied = !event.isCancelled() && currentWorld == player.world()
@@ -2654,7 +2667,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             storage.drop(result.dropped(), player.x(), player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.15F, player.z());
         }
         sendBuildingInventory(false);
-        if (target == null || result == null || !clicked.equals(target)) sendAuthoritativeBlock(clicked);
+        if (result == null || !clicked.equals(target)) sendAuthoritativeBlock(clicked);
         if (adjacent != null && (result == null || !adjacent.equals(target))) sendAuthoritativeBlock(adjacent);
         if (result != null) publishPlayerState();
     }
@@ -3089,7 +3102,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         pendingWorldChangeNanos = 0;
         attachWorld(target);
         if (playerTracker != null) playerTracker.clearHook(this);
-        locationEpoch++;
+        LOCATION_EPOCH.incrementAndGet(this);
         var landing = pendingLanding;
         pendingLanding = null;
         mustExitPortal = true;
@@ -3505,11 +3518,12 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private boolean damagePlayer(int amount, String cause, long tick, DamageKind kind, SteorraPlayer attacker, long mobId) {
-        if (amount <= 0 || !player.alive() || !player.takesSurvivalDamage()) return false;
+        final var victim = player;
+        if (amount <= 0 || victim == null || !victim.alive() || !victim.takesSurvivalDamage()) return false;
 
         if (kind != DamageKind.MELEE) amount = allowedDamage(amount, cause);
         if (amount <= 0) return false;
-        var equipped = player.survivalSlots();
+        var equipped = victim.survivalSlots();
         int protection = kind.usesArmor() ? equipped.protection() : 0;
         int reduced = Math.max(1, (int) ((long) amount * (25 - protection) / 25));
         int damage = EnchantmentRegistry.global().damageTaken(equipped.armor(), cause, reduced, kind);
@@ -3517,10 +3531,11 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         int thorns = (attacker != null || mobId != 0) && (kind == DamageKind.MELEE || kind == DamageKind.PROJECTILE)
                 ? triggeredThorns(equipped) : -1;
         var worn = protection == 0 ? equipped : equipped.wearArmor(Math.max(1, amount / 4), thorns);
-        synchronized (player) {
-            if (kind == DamageKind.POISON) damage = Math.min(damage, player.health() - 1);
-            if (player.survivalSlots() != equipped || !player.damage(damage)) return false;
-            if (worn != equipped) player.setSurvivalSlots(worn);
+        synchronized (victim) {
+            if (victim != player) return false;
+            if (kind == DamageKind.POISON) damage = Math.min(damage, victim.health() - 1);
+            if (victim.survivalSlots() != equipped || !victim.damage(damage)) return false;
+            if (worn != equipped) victim.setSurvivalSlots(worn);
         }
         if (worn != equipped) {
             sendArmorInventory();
@@ -3547,7 +3562,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (playerTracker != null) playerTracker.relayVitalEvent(currentWorld, this, event);
         if (dead) {
             if (playerTracker != null) playerTracker.clearHook(this);
-            locationEpoch++;
+            LOCATION_EPOCH.incrementAndGet(this);
             for (var effect : effects.values()) {
                 var potion = effect.visible();
                 sendPacket(new MobEffectPacket(player.entityRuntimeId(), MobEffectPacket.REMOVE, potion.effect,
@@ -3660,7 +3675,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         setEating(null);
         setDrawingBow(null);
         if (playerTracker != null) playerTracker.clearHook(this);
-        locationEpoch++;
+        LOCATION_EPOCH.incrementAndGet(this);
         if (respawning) {
             effects.clear();
             lastMeleeHitNanos = lastArrowHitNanos = lastHostileHitNanos = System.nanoTime();

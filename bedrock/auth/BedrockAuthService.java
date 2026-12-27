@@ -62,18 +62,15 @@ public final class BedrockAuthService {
         String certificate = optionalString(authInfo, "Certificate");
 
         IdentityClaims identityClaims;
-        boolean authenticated;
         if (!token.isEmpty()) {
             if (authType == AUTH_SELF_SIGNED) {
                 throw new IllegalArgumentException("Self-signed Bedrock login rejected while online authentication is enabled");
             }
             identityClaims = validateOnlineToken(token);
-            authenticated = true;
         } else if (!certificate.isEmpty()) {
             LegacyValidation validation = validateLegacyCertificate(certificate);
             identityClaims = validation.claims();
-            authenticated = validation.authenticated();
-            if (!authenticated || authType == AUTH_SELF_SIGNED) {
+            if (!validation.authenticated() || authType == AUTH_SELF_SIGNED) {
                 throw new IllegalArgumentException("Untrusted Bedrock certificate chain rejected while online authentication is enabled");
             }
         } else {
@@ -88,7 +85,7 @@ public final class BedrockAuthService {
                 identityClaims.minecraftId(),
                 identityClaims.publicKey(),
                 clientData,
-                authenticated
+                true
         );
     }
 
@@ -159,9 +156,6 @@ public final class BedrockAuthService {
             currentKey = parseEcKey(requireString(payload, "identityPublicKey"));
         }
 
-        if (payload == null) {
-            throw new IllegalArgumentException("Bedrock certificate chain had no identity payload");
-        }
         return new LegacyValidation(true, legacyIdentityClaims(payload));
     }
 

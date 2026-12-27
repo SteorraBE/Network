@@ -129,7 +129,7 @@ public final class BedrockChunkPreparation implements AutoCloseable {
         try {
             while (!workers.isTerminated()) {
                 try {
-                    workers.awaitTermination(1, TimeUnit.DAYS);
+                    if (workers.awaitTermination(1, TimeUnit.DAYS)) break;
                 } catch (InterruptedException exception) {
                     interrupted = true;
                 }
