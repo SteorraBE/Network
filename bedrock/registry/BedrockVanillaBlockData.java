@@ -37,7 +37,12 @@ public final class BedrockVanillaBlockData {
     }
 
     public static LoadedBlockData load() {
-        return load(externalPalettePath(), RESOURCE_PATH);
+        Path external = externalPalettePath();
+        if (!Files.isRegularFile(external)) {
+            LoadedBlockData compiled = CompiledPalette.read();
+            if (compiled != null) return compiled;
+        }
+        return load(external, RESOURCE_PATH);
     }
 
     public static IntUnaryOperator legacyStateIdMapping(BlockStateRegistry current) {

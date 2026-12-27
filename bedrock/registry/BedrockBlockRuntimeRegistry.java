@@ -2,6 +2,7 @@ package com.jaiden.steorra.core.network.bedrock.registry;
 
 import com.jaiden.steorra.api.block.BlockState;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,11 +13,17 @@ public final class BedrockBlockRuntimeRegistry {
     private final Map<BlockState, Integer> byState;
 
     public BedrockBlockRuntimeRegistry(List<BlockState> states) {
+        this(states, null);
+    }
+
+    BedrockBlockRuntimeRegistry(List<BlockState> states, int[] ids) {
         Objects.requireNonNull(states, "states");
-        Map<Integer, BlockState> byHash = new HashMap<>();
-        Map<BlockState, Integer> reverse = new HashMap<>();
+        if (ids != null && ids.length != states.size()) throw new IllegalArgumentException("Palette size mismatch");
+        Map<Integer, BlockState> byHash = HashMap.newHashMap(states.size());
+        Map<BlockState, Integer> reverse = HashMap.newHashMap(states.size());
+        int index = 0;
         for (BlockState state : states) {
-            int runtimeId = BedrockBlockStateNbtCodec.networkHash(state);
+            int runtimeId = ids == null ? BedrockBlockStateNbtCodec.networkHash(state) : ids[index++];
             BlockState previous = byHash.putIfAbsent(runtimeId, state);
             if (previous != null) {
                 throw new IllegalArgumentException("Duplicate Bedrock block network ID " + Integer.toUnsignedString(runtimeId)
@@ -24,8 +31,8 @@ public final class BedrockBlockRuntimeRegistry {
             }
             reverse.put(state, runtimeId);
         }
-        this.byRuntimeId = Map.copyOf(byHash);
-        this.byState = Map.copyOf(reverse);
+        this.byRuntimeId = Collections.unmodifiableMap(byHash);
+        this.byState = Collections.unmodifiableMap(reverse);
     }
 
     public int size() { return byRuntimeId.size(); }
