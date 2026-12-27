@@ -29,11 +29,23 @@ public final class NetherNetServer implements AutoCloseable {
 
     public NetherNetServer(int signalingPort, int webRtcPort, String advertisedAddress, Path identityFile,
                            String serverName, String worldName, int maxPlayers, IntSupplier onlinePlayers) throws Exception {
-        LibDataChannelArchDetect.initialize();
-        Files.createDirectories(identityFile.toAbsolutePath().getParent());
-        OperatorIdentity identity = OperatorIdentity.fromPemOrCreate(identityFile.toFile(), "Steorra");
+        this(new Prepared(identityFile), signalingPort, webRtcPort, advertisedAddress, serverName, worldName, maxPlayers, onlinePlayers);
+    }
+
+    public static final class Prepared {
+        private final OperatorIdentity identity;
+
+        public Prepared(Path identityFile) throws Exception {
+            LibDataChannelArchDetect.initialize();
+            Files.createDirectories(identityFile.toAbsolutePath().getParent());
+            identity = OperatorIdentity.fromPemOrCreate(identityFile.toFile(), "Steorra");
+        }
+    }
+
+    public NetherNetServer(Prepared prepared, int signalingPort, int webRtcPort, String advertisedAddress,
+                           String serverName, String worldName, int maxPlayers, IntSupplier onlinePlayers) throws Exception {
         var builder = new NetherNetHTTPServerSignaling.Builder()
-                .setIdentity(identity)
+                .setIdentity(prepared.identity)
                 .setTokenTrust(TokenTrust.MINECRAFT_AUTH)
                 .setIceOnLocalPort(false)
                 .setMotdProvider((host, remoteAddress, client) -> new PongData.Builder()
