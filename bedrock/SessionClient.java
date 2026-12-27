@@ -1,6 +1,8 @@
 package com.jaiden.steorra.core.network.bedrock;
 
 import com.jaiden.steorra.core.network.NetworkPolicy;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerSkinPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.LevelSoundEventPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.EmoteListPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.EmotePacket;
 import com.jaiden.steorra.core.network.bedrock.packet.NetworkStackLatencyPacket;
@@ -11,6 +13,9 @@ final class SessionClient {
     private final NetworkPolicy.Bucket pings = new NetworkPolicy.Bucket(4, 1);
     private final NetworkPolicy.Bucket abilities = new NetworkPolicy.Bucket(8, 1);
     private final NetworkPolicy.Bucket emotes = new NetworkPolicy.Bucket(4, 2);
+    private final NetworkPolicy.Bucket skins = new NetworkPolicy.Bucket(2, 10);
+    private final NetworkPolicy.Bucket sounds = new NetworkPolicy.Bucket(12, 1);
+    PlayerSkinPacket.Skin skin;
     volatile EmoteListPacket equipped;
     private boolean flying;
     private final NetworkPolicy.Bucket armorChanges = new NetworkPolicy.Bucket(4, 1);
@@ -28,6 +33,31 @@ final class SessionClient {
     }
 
     SessionClient(BedrockSession session) { this.session = session; }
+
+    boolean allowSkinChange() {
+        return session.buildingReady() && skins.take(1, System.nanoTime());
+    }
+
+    void changeSkin(PlayerSkinPacket change) {
+        if (!session.player.uniqueId().equals(change.uuid())) return;
+        skin = change.skin();
+        session.publishPlayerState();
+    }
+
+    void sound(LevelSoundEventPacket request) {
+        if (!session.buildingReady() || session.playerTracker == null || request.global() || request.fireAt() != null
+                || !sounds.take(1, System.nanoTime())) return;
+        var actor = session.player;
+        if (request.uniqueId() != -1 && request.uniqueId() != 0 && request.uniqueId() != actor.entityUniqueId()) return;
+        switch (request.sound()) {
+            case "attack", "attack.nodamage", "attack.strong", "jump", "swim", "step" -> { }
+            case "eat" -> { if (!session.survival.isEating()) return; }
+            default -> { return; }
+        }
+        var pos = new LevelSoundEventPacket.Position(actor.x(), actor.y() - BedrockProtocol.PLAYER_POSITION_OFFSET, actor.z());
+        session.playerTracker.relayVisible(session, new LevelSoundEventPacket(request.sound(), pos, -1,
+                "minecraft:player", false, false, actor.entityUniqueId(), null));
+    }
 
     void latency(NetworkStackLatencyPacket ping) {
         if (session.state() == BedrockSession.State.PLAY && ping.fromServer() && pings.take(1, System.nanoTime()))
@@ -57,7 +87,7 @@ final class SessionClient {
                 || (session.state() != BedrockSession.State.PLAY && session.state() != BedrockSession.State.AWAITING_START_GAME)
                 || list.equals(equipped) || !emotes.take(1, System.nanoTime())) return;
         equipped = list;
-        if (session.playerTracker != null) session.playerTracker.relayEmote(session, list);
+        if (session.playerTracker != null) session.playerTracker.relayVisible(session, list);
     }
 
     void emote(EmotePacket request) {
@@ -65,7 +95,7 @@ final class SessionClient {
                 || session.player.entityRuntimeId() != request.runtimeId() || request.durationTicks() < 0
                 || request.durationTicks() > 1200 || !emotes.take(1, System.nanoTime())) return;
         int flags = EmotePacket.SERVER | (request.flags() & EmotePacket.MUTE_ANNOUNCEMENT);
-        session.playerTracker.relayEmote(session, new EmotePacket(session.player.entityRuntimeId(), request.emoteId(),
+        session.playerTracker.relayVisible(session, new EmotePacket(session.player.entityRuntimeId(), request.emoteId(),
                 request.durationTicks(), session.player.xuid(), "", flags));
     }
 }

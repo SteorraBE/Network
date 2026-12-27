@@ -24,6 +24,7 @@ import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.MovePlayerPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActorDataPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerListPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerSkinPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.TextPacket;
 import com.jaiden.steorra.core.player.SteorraPlayer;
 import com.jaiden.steorra.core.player.BuildingInventory.Stack;
@@ -591,7 +592,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         players.keySet().forEach(BedrockSession::refreshAvailableCommands);
     }
 
-    void relayEmote(BedrockSession source, BedrockPacket packet) {
+    void relayVisible(BedrockSession source, BedrockPacket packet) {
         Snapshot sender = players.get(source);
         if (sender == null || !sender.alive() || sender.gameMode() == 6) return;
         players.forEach((viewer, player) -> {
@@ -669,11 +670,12 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         static Snapshot capture(SteorraPlayer player, PlayerActorDataPacket data,
                                 BedrockInventory.ItemStack heldItem, int slot) {
             return capture(player, data, heldItem, slot, new BedrockInventory.ArmorEquipment(player.entityRuntimeId(),
-                    java.util.Collections.nCopies(4, BedrockInventory.ItemStack.EMPTY)), 0, 0, 0);
+                    java.util.Collections.nCopies(4, BedrockInventory.ItemStack.EMPTY)), 0, 0, 0, null);
         }
 
         static Snapshot capture(SteorraPlayer player, PlayerActorDataPacket data,
-                                BedrockInventory.ItemStack heldItem, int slot, BedrockInventory.ArmorEquipment armor, long descendingSince, int strength, int weakness) {
+                                BedrockInventory.ItemStack heldItem, int slot, BedrockInventory.ArmorEquipment armor, long descendingSince, int strength, int weakness,
+                                PlayerSkinPacket.Skin skin) {
             Objects.requireNonNull(data, "metadata");
             var metadata = new PlayerActorDataPacket(player.entityRuntimeId(), data.breathing(), data.air(),
                     player.gameMode() == 6, data.sprinting(), data.crouching(), data.swimming(), data.height(), 0, true,
@@ -681,7 +683,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
             var position = new Position(player.x(), player.y(), player.z(), player.pitch(), player.yaw(),
                     player.headYaw(), player.onGround(), new ChunkPos(player.chunkX(), player.chunkZ()));
             return new Snapshot(player.world(), new PlayerListPacket.Entry(player.uniqueId(), player.entityUniqueId(),
-                    player.username(), player.xuid()), player.entityRuntimeId(), player.gameMode(), player.alive(), position, metadata,
+                    player.username(), player.xuid(), skin), player.entityRuntimeId(), player.gameMode(), player.alive(), position, metadata,
                     new BedrockInventory.Equipment(player.entityRuntimeId(), heldItem, slot, slot,
                             BedrockInventory.PLAYER_INVENTORY), armor, descendingSince, strength, weakness);
         }

@@ -15,5 +15,9 @@ public record PlayerListPacket(List<Entry> entries, boolean adding) implements B
         return BedrockProtocol.PLAYER_LIST_PACKET;
     }
 
-    public record Entry(UUID uuid, long uniqueId, String username, String xuid) {}
+    public record Entry(UUID uuid, long uniqueId, String username, String xuid, PlayerSkinPacket.Skin skin) {
+        public Entry(UUID uuid, long uniqueId, String username, String xuid) {
+            this(uuid, uniqueId, username, xuid, null);
+        }
+    }
 }

@@ -1,6 +1,8 @@
 package com.jaiden.steorra.core.network.bedrock;
 
 import com.jaiden.steorra.api.event.PlayerDamageEvent;
+import com.jaiden.steorra.api.event.PlayerInteractEntityEvent;
+import com.jaiden.steorra.api.event.PlayerInteractEntityEvent.Action;
 import com.jaiden.steorra.api.event.PlayerDeathEvent;
 import com.jaiden.steorra.api.event.PlayerPvPDamageEvent;
 import com.jaiden.steorra.api.event.PlayerPvPHitEvent;
@@ -30,11 +32,11 @@ import java.util.concurrent.TimeUnit;
 final class SessionCombat {
     private final BedrockSession session;
 
-    private static final long MOB_FEED_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final long INTERACTION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
     final BedrockFallTracker fallTracker = new BedrockFallTracker();
     private final java.util.Random combatRandom = new java.util.Random();
     private long lastMeleeAttemptNanos;
-    private long lastMobFeedNanos;
+    private long lastInteractionNanos;
     private long lastHostileHitNanos;
     private long lastMeleeHitNanos;
     private long lastArrowHitNanos;
@@ -62,16 +64,53 @@ final class SessionCombat {
         return damagePlayer(damage, " hit the ground too hard.", input.inputTick(), DamageKind.FALL, null);
     }
 
-    void handleMobFeed(BedrockInventory.ActorUse use) {
-        if (!MobSpecies.isFeedItem(use.itemId())
-                || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
-                || !session.buildingReady() || session.playerTracker == null || !session.canUseInventory() || session.inventory.openContainer != null
-                || session.inventory.playerInventoryOpen || !session.tracking.mobView.sees(use.targetRuntimeId())) return;
+    void openNpc(long target) {
+        int slot = session.player.selectedSlot();
+        int item = BedrockBuilding.stack(session.player, slot, session.blockRuntimeIds).itemId();
+        interact(new BedrockInventory.ActorUse(target, slot, BedrockInventory.ItemUse.MAIN_HAND, item), Action.NPC_OPEN);
+    }
+
+    void interact(BedrockInventory.ActorUse use) {
+        interact(use, use.action() == 2 ? Action.ITEM_INTERACT : Action.INTERACT);
+    }
+
+    private void interact(BedrockInventory.ActorUse use, Action action) {
+        if (use.hand() != BedrockInventory.ItemUse.MAIN_HAND || !session.buildingReady()
+                || session.playerTracker == null || !session.canUseInventory() || session.inventory.hasOpenWindow()
+                || session.movement.awaitingTeleport || use.slot() != session.player.selectedSlot()) return;
         long now = System.nanoTime();
-        if (lastMobFeedNanos != 0 && now - lastMobFeedNanos < MOB_FEED_INTERVAL) return;
+        if (lastInteractionNanos != 0 && now - lastInteractionNanos < INTERACTION_INTERVAL) return;
+        var actor = session.playerSnapshot();
+        if (actor.equipment().item().itemId() != use.itemId()) return;
+        long target = use.targetRuntimeId();
+        String type;
+        boolean mob = session.tracking.mobView.sees(target);
+        if (mob) {
+            var entity = session.playerTracker.mobs().stream().filter(m -> m.runtimeId() == target).findFirst().orElse(null);
+            if (entity == null || entity.health() <= 0 || !BedrockMelee.canReachMob(actor, entity)
+                    || action == Action.NPC_OPEN && !entity.custom()) return;
+            type = entity.identifier();
+        } else {
+            if (action == Action.NPC_OPEN || !session.tracking.playerView.sees(target)) return;
+            var player = session.playerTracker.snapshot().stream().filter(p -> p.runtimeId() == target).findFirst().orElse(null);
+            if (player == null || !BedrockMelee.canReachPlayer(actor, player)) return;
+            type = "minecraft:player";
+        }
+        lastInteractionNanos = now;
+        var before = session.player.inventory();
+        if (session.events() != null) {
+            var event = new PlayerInteractEntityEvent(session.player, target, type, action, use.slot(), use.itemId());
+            session.events().call(event);
+            if (event.isCancelled()) {
+                session.inventory.correctStackRequest();
+                return;
+            }
+        }
+        if (!mob || action == Action.NPC_OPEN || !MobSpecies.isFeedItem(use.itemId())
+                || !session.buildingReady() || session.currentWorld != actor.world() || !session.canUseInventory()
+                || !before.equals(session.player.inventory()) || session.inventory.hasOpenWindow()) return;
         if (session.playerTracker.feedMob(session.playerSnapshot(), use.targetRuntimeId(), use.itemId(),
                 () -> session.player.useHeldItem(use.slot(), use.itemId()))) {
-            lastMobFeedNanos = now;
             session.survival.setEating(null);
             session.sendPacket(new BedrockInventory.HotbarItem(use.slot(),
                     BedrockBuilding.stack(session.player, use.slot(), session.blockRuntimeIds)), true);

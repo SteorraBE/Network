@@ -113,7 +113,7 @@ final class SessionMovement {
         lastPlayerInputTick = packet.inputTick();
         if (!playerAuthInputSeen) {
             playerAuthInputSeen = true;
-            System.out.println("[Bedrock] PlayerAuthInput active for " + session.identity().displayName()
+            System.out.println("[Bedrock] PlayerAuthInput active for " + session.player.username()
                     + " (inputMode=" + packet.inputMode() + ", playMode=" + packet.playMode() + ")");
         }
 
@@ -186,6 +186,7 @@ final class SessionMovement {
             sendMovementCorrection(packet);
             return;
         }
+        if (packet.stackRequest() != null) session.stacks.handle(java.util.List.of(packet.stackRequest()));
         session.building.handleItemUse(packet.itemUse(), packet.yaw(), packet.pitch(), nextPosture == Posture.CROUCHING);
 
         int previousChunkX = session.player.chunkX();

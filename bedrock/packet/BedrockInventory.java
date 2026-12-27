@@ -202,7 +202,11 @@ public final class BedrockInventory {
         @Override public int packetId() { return BedrockProtocol.INVENTORY_TRANSACTION_PACKET; }
     }
 
-    public record ActorUse(long targetRuntimeId, int slot, int hand, int itemId) implements BedrockPacket {
+    public record ActorUse(long targetRuntimeId, int slot, int hand, int itemId, int action) implements BedrockPacket {
+        public ActorUse(long targetRuntimeId, int slot, int hand, int itemId) {
+            this(targetRuntimeId, slot, hand, itemId, 0);
+        }
+
         @Override public int packetId() { return BedrockProtocol.INVENTORY_TRANSACTION_PACKET; }
     }
 

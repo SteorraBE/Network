@@ -61,6 +61,10 @@ final class SessionInventory {
                 || !Float.isFinite(position.y()) || !Float.isFinite(position.z()))) {
             throw new IllegalArgumentException("Interact contains a non-finite position");
         }
+        if (packet.action() == InteractPacket.ACTION_NPC_OPEN && session.buildingReady()) {
+            session.combat.openNpc(packet.targetRuntimeId());
+            return;
+        }
         if (packet.action() != InteractPacket.ACTION_OPEN_INVENTORY || !session.buildingReady()
                 || (packet.targetRuntimeId() != 0 && packet.targetRuntimeId() != session.player.entityRuntimeId())
                 || !session.canUseInventory() || openContainer != null || playerInventoryOpen) return;
@@ -315,12 +319,12 @@ final class SessionInventory {
                 session.player.selectedSlot(), BedrockInventory.PLAYER_INVENTORY, true), true);
     }
 
-    void handleInventoryChanges(BedrockInventory.Transaction transaction) {
-        if (!session.canUseInventory()) return;
+    boolean handleInventoryChanges(BedrockInventory.Transaction transaction) {
+        if (!session.canUseInventory()) return false;
         if (openContainer != null && !canUseBlockInventory(openContainer)) {
             closeBlockInventory(true);
             resyncInventory();
-            return;
+            return false;
         }
         if (session.survival.isEating() && !transaction.actions().isEmpty()) session.survival.setEating(null);
         if (session.projectiles.isDrawingBow() && !transaction.actions().isEmpty()) session.projectiles.setDrawingBow(null);
@@ -339,7 +343,7 @@ final class SessionInventory {
             }
             if (choice >= 0) closeBlockInventory(true, choice);
             resyncInventory();
-            return;
+            return false;
         }
         synchronized (custom != null ? custom : session.storage == null ? session.player : session.storage) {
             int mode = session.player.gameMode();
@@ -386,10 +390,16 @@ final class SessionInventory {
                 confirmInventoryChanges(current, next);
                 if (gridWidth != 0 && (next.crafted() != null || !owned.equals(next.owned()))) sendCraftingGrid();
                 session.publishPlayerState();
-                return;
+                return true;
             }
         }
         resyncInventory();
+        return false;
+    }
+
+    void correctStackRequest() {
+        inventoryCorrectionPending = true;
+        flushInventoryCorrection();
     }
 
     void flushInventoryCorrection() {

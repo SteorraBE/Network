@@ -7,6 +7,7 @@ import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.core.network.bedrock.BedrockPlayerTracker.Snapshot;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerListPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerSkinPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.RemoveActorPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.UpdatePlayerGameTypePacket;
 import com.jaiden.steorra.core.player.ChunkView;
@@ -81,10 +82,15 @@ final class BedrockPlayerView {
             if (!present.containsKey(before.runtimeId())) removed.add(before.entry());
         }
         for (Snapshot player : present.values()) {
-            if (!listed.containsKey(player.runtimeId())) added.add(player.entry());
+            var before = listed.get(player.runtimeId());
+            if (before == null) added.add(player.entry());
+            else if (before.entry().skin() != player.entry().skin())
+                send.accept(new PlayerSkinPacket(
+                        player.entry().uuid(), player.entry().skin()));
         }
         if (!removed.isEmpty()) send.accept(new PlayerListPacket(removed, false));
-        if (!added.isEmpty()) send.accept(new PlayerListPacket(added, true));
+        for (int i = 0; i < added.size(); i += 8)
+            send.accept(new PlayerListPacket(added.subList(i, Math.min(i + 8, added.size())), true));
         listed.clear();
         listed.putAll(present);
     }

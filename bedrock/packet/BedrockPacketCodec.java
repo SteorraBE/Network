@@ -57,6 +57,9 @@ public final class BedrockPacketCodec {
             case BedrockProtocol.MOVE_PLAYER_PACKET -> decodeMovePlayer(payload);
             case BedrockProtocol.UPDATE_BLOCK_PACKET -> decodeUpdateBlock(payload);
             case BedrockProtocol.LEVEL_EVENT_PACKET -> decodeLevelEvent(payload);
+            case BedrockProtocol.PLAYER_SKIN_PACKET -> PlayerSkinPacket.read(payload);
+            case BedrockProtocol.LEVEL_SOUND_EVENT_PACKET -> LevelSoundEventPacket.read(payload);
+            case BedrockProtocol.ITEM_STACK_REQUEST_PACKET -> StackPackets.read(payload);
             case BedrockProtocol.INTERACT_PACKET -> decodeInteract(payload);
             case BedrockProtocol.BLOCK_PICK_REQUEST_PACKET -> {
                 var pos = BedrockBinary.readBlockPosition(payload);
@@ -129,13 +132,21 @@ public final class BedrockPacketCodec {
         };
     }
 
-    private static boolean readFlag(ByteBuf payload) {
+    static boolean readFlag(ByteBuf payload) {
         int value = payload.readUnsignedByte();
         if (value > 1) throw new IllegalArgumentException("Invalid boolean");
         return value == 1;
     }
 
     public static ByteBuf encode(BedrockPacket packet) {
+        if (packet instanceof PlayerSkinPacket change) {
+            ByteBuf out = Unpooled.buffer();
+            BedrockBinary.writeUuid(out, change.uuid());
+            writePlayerSkin(out, change.uuid(), change.skin());
+            return out.writeZero(2);
+        }
+        if (packet instanceof LevelSoundEventPacket sound) return sound.write();
+        if (packet instanceof StackPackets.Responses responses) return responses.write();
         if (packet instanceof EmotePacket emote) {
             ByteBuf out = Unpooled.buffer();
             BedrockBinary.writeUnsignedVarLong(out, emote.runtimeId());
@@ -663,9 +674,9 @@ public final class BedrockPacketCodec {
         float deltaZ = payload.readFloatLE();
 
         BedrockInventory.ItemUse itemUse = readFlag(payload) ? BedrockInventoryCodec.packedUse(payload) : null;
-        if (readFlag(payload)) {
-            return null;
-        }
+        var stackRequest = readFlag(payload) ? StackPackets.readOne(payload) : null;
+        if (inputFlags.contains(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST) != (stackRequest != null))
+            throw new IllegalArgumentException("Mismatched stack request flag");
 
         List<PlayerAuthInputPacket.BlockAction> blockActions = List.of();
         if (readFlag(payload)) {
@@ -718,15 +729,13 @@ public final class BedrockPacketCodec {
                 analogMoveX, analogMoveY,
                 cameraOrientationX, cameraOrientationY, cameraOrientationZ,
                 rawMoveX, rawMoveY,
-                itemUse
+                itemUse, stackRequest
         );
     }
 
     private static ByteBuf encodePlayerAuthInput(PlayerAuthInputPacket packet) {
-        if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST)) {
-            throw new UnsupportedOperationException(
-                    "Encoding PlayerAuthInput item-stack requests requires the item-stack request layer");
-        }
+        if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST) != (packet.stackRequest() != null))
+            throw new IllegalArgumentException("Mismatched stack request flag");
 
         ByteBuf output = Unpooled.buffer(160);
         output.writeFloatLE(packet.pitch());
@@ -755,7 +764,8 @@ public final class BedrockPacketCodec {
 
         output.writeBoolean(packet.itemUse() != null);
         if (packet.itemUse() != null) BedrockInventoryCodec.writePackedUse(output, packet.itemUse());
-        output.writeBoolean(false);
+        output.writeBoolean(packet.stackRequest() != null);
+        if (packet.stackRequest() != null) packet.stackRequest().write(output);
 
         boolean hasBlockActions = packet.hasInputFlag(PlayerAuthInputPacket.FLAG_PERFORM_BLOCK_ACTIONS);
         output.writeBoolean(hasBlockActions);
@@ -1146,7 +1156,7 @@ public final class BedrockPacketCodec {
                 BedrockBinary.writeString(output, "");
                 BedrockBinary.writeString(output, "");
                 output.writeIntLE(UNKNOWN_BUILD_PLATFORM);
-                writeDefaultPlayerSkin(output, entry.uuid());
+                writePlayerSkin(output, entry.uuid(), entry.skin());
                 output.writeZero(3);
                 output.writeInt(0xFFFFFFFF);
             }
@@ -1154,12 +1164,14 @@ public final class BedrockPacketCodec {
         return output;
     }
 
-    private static void writeDefaultPlayerSkin(ByteBuf output, UUID uuid) {
-        String skinId = uuid + "_Custom";
+    private static void writePlayerSkin(ByteBuf output, UUID uuid, PlayerSkinPacket.Skin skin) {
+        String skinId = skin == null ? uuid + "_Custom" : skin.id;
+        boolean slim = skin != null && skin.slim;
         BedrockBinary.writeString(output, skinId);
-        BedrockBinary.writeString(output, "{\"geometry\":{\"default\":\"geometry.humanoid.custom\"}}");
-        output.writeIntLE(64).writeIntLE(64);
-        BedrockBinary.writeByteArray(output, DEFAULT_PLAYER_SKIN);
+        BedrockBinary.writeString(output, "{\"geometry\":{\"default\":\"geometry.humanoid.custom" + (slim ? "Slim" : "") + "\"}}");
+        output.writeIntLE(skin == null ? 64 : skin.width).writeIntLE(skin == null ? 64 : skin.height);
+        if (skin == null) BedrockBinary.writeByteArray(output, DEFAULT_PLAYER_SKIN);
+        else skin.writePixels(output);
         output.writeByte(0);
         output.writeIntLE(0).writeIntLE(0).writeByte(0);
         BedrockBinary.writeString(output, "{}");
@@ -1167,7 +1179,7 @@ public final class BedrockPacketCodec {
         BedrockBinary.writeString(output, "");
         output.writeByte(0);
         BedrockBinary.writeString(output, skinId);
-        output.writeByte(1);
+        output.writeByte(slim ? 0 : 1);
         output.writeInt(0xFFFFFFFF);
         output.writeZero(2);
         output.writeZero(5);

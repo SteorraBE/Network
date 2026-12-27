@@ -52,6 +52,10 @@ public final class BedrockProtocol {
     public static final int SET_DIFFICULTY_PACKET = 0x3C;
     public static final int CHANGE_DIMENSION_PACKET = 0x3D;
     public static final int SET_PLAYER_GAME_TYPE_PACKET = 0x3E;
+    public static final int PLAYER_SKIN_PACKET = 0x5D;
+    public static final int LEVEL_SOUND_EVENT_PACKET = 0x7B;
+    public static final int ITEM_STACK_REQUEST_PACKET = 0x93;
+    public static final int ITEM_STACK_RESPONSE_PACKET = 0x94;
     public static final int PLAYER_LIST_PACKET = 0x3F;
     public static final int REQUEST_CHUNK_RADIUS_PACKET = 0x45;
     public static final int CHUNK_RADIUS_UPDATED_PACKET = 0x46;

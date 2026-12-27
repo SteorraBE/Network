@@ -29,6 +29,12 @@ final class BedrockMelee {
         if (attacker == null || !attacker.alive() || !victim.alive() || attacker.world() != victim.world()
                 || attacker.runtimeId() == victim.runtimeId() || !SteorraPlayer.isSurvivalOrAdventure(attacker.gameMode())
                 || !SteorraPlayer.isSurvivalOrAdventure(victim.gameMode())) return false;
+        return canReachPlayer(attacker, victim);
+    }
+
+    static boolean canReachPlayer(BedrockPlayerTracker.Snapshot attacker, BedrockPlayerTracker.Snapshot victim) {
+        if (!attacker.alive() || !victim.alive() || attacker.world() != victim.world()
+                || attacker.runtimeId() == victim.runtimeId() || victim.gameMode() == 6) return false;
         var to = victim.position();
         return inReach(attacker, to.x(), to.y() - BedrockProtocol.PLAYER_POSITION_OFFSET, to.z(),
                 PlayerCollision.WIDTH, victim.metadata().height());

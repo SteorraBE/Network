@@ -35,6 +35,9 @@ import com.jaiden.steorra.core.network.bedrock.auth.BedrockIdentity;
 import com.jaiden.steorra.core.network.bedrock.crypto.BedrockCrypto;
 import com.jaiden.steorra.core.network.bedrock.crypto.BedrockEncryption;
 import com.jaiden.steorra.core.network.bedrock.packet.ActorEventPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerSkinPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.LevelSoundEventPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.StackPackets;
 import com.jaiden.steorra.core.network.bedrock.packet.AnimatePacket;
 import com.jaiden.steorra.core.network.bedrock.packet.AvailableActorIdentifiersPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockCommands;
@@ -108,6 +111,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     final SessionMovement movement = new SessionMovement(this);
     final SessionProjectiles projectiles = new SessionProjectiles(this);
     final SessionSurvival survival = new SessionSurvival(this);
+    final SessionStacks stacks = new SessionStacks(this);
     final SessionClient client = new SessionClient(this);
     final SessionTracking tracking = new SessionTracking(this);
 
@@ -330,7 +334,15 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 return;
             }
         }
-        BedrockPacket decoded = BedrockPacketCodec.decode(packetId, packet);
+        if (packetId == BedrockProtocol.PLAYER_SKIN_PACKET && !client.allowSkinChange()) return;
+        if (packetId == BedrockProtocol.ITEM_STACK_REQUEST_PACKET && state != State.PLAY) return;
+        BedrockPacket decoded;
+        try {
+            decoded = BedrockPacketCodec.decode(packetId, packet);
+        } catch (StackPackets.UnsupportedAction unsupported) {
+            stacks.handle(java.util.List.of(new StackPackets.Request(unsupported.id, java.util.List.of())));
+            return;
+        }
         if (decoded instanceof RequestNetworkSettingsPacket request) {
             handleRequestNetworkSettings(request);
         } else if (decoded instanceof LoginPacket login) {
@@ -352,6 +364,12 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 sendPacket(BedrockForms.settings(currentWorld, SessionCombat.pvpEnabled()), true);
         } else if (decoded instanceof BedrockForms.Response response) {
             forms.handleResponse(response);
+        } else if (decoded instanceof PlayerSkinPacket change) {
+            client.changeSkin(change);
+        } else if (decoded instanceof LevelSoundEventPacket sound) {
+            client.sound(sound);
+        } else if (decoded instanceof StackPackets.Requests requests) {
+            stacks.handle(requests.entries());
         } else if (decoded instanceof InteractPacket interact) {
             inventory.handleInteract(interact);
         } else if (decoded instanceof PlayerActionPacket playerAction) {
@@ -373,7 +391,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         } else if (decoded instanceof BedrockInventory.Attack attack) {
             combat.handleMeleeAttack(attack);
         } else if (decoded instanceof BedrockInventory.ActorUse use) {
-            combat.handleMobFeed(use);
+            combat.interact(use);
         } else if (decoded instanceof BedrockInventory.Transaction transaction) {
             inventory.handleTransaction(transaction);
         } else if (decoded instanceof BedrockInventory.CloseContainer close) {
@@ -515,6 +533,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
     private void recordIdentity(BedrockIdentity authenticatedIdentity) {
         identity = authenticatedIdentity;
+        client.skin = PlayerSkinPacket.Skin.login(identity.clientData());
         System.out.println("[Auth] Verified " + identity.displayName() +
                 " xuid=" + identity.xuid() +
                 " gameVersion=" + identity.gameVersion() +
@@ -802,7 +821,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         int selected = player.selectedSlot();
         var heldItem = BedrockBuilding.stack(player, selected, blockRuntimeIds);
         return BedrockPlayerTracker.Snapshot.capture(player, movement.lastActorData, heldItem, selected,
-                inventory.armorEquipment(), combat.descendingSince, survival.effectLevel(SplashPotion.STRENGTH), survival.effectLevel(SplashPotion.WEAKNESS));
+                inventory.armorEquipment(), combat.descendingSince, survival.effectLevel(SplashPotion.STRENGTH), survival.effectLevel(SplashPotion.WEAKNESS), client.skin);
     }
 
     boolean buildingReady() {

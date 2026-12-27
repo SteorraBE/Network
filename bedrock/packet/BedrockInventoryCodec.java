@@ -378,11 +378,12 @@ final class BedrockInventoryCodec {
             int slot = BedrockBinary.readVarInt(input);
             int hand = input.readUnsignedByte();
             int itemId = readStack(input).itemId();
-            input.skipBytes(6 * Float.BYTES);
+            for (int i = 0; i < 6; i++)
+                if (!Float.isFinite(input.readFloatLE())) throw new IllegalArgumentException("Invalid actor position");
             if (input.isReadable()) throw new IllegalArgumentException("Unexpected actor interaction data");
             return switch (action) {
                 case ATTACK_ACTOR -> new BedrockInventory.Attack(target, slot, hand);
-                case 0, 2 -> new BedrockInventory.ActorUse(target, slot, hand, itemId);
+                case 0, 2 -> new BedrockInventory.ActorUse(target, slot, hand, itemId, action);
                 default -> new BedrockInventory.Transaction(null, false);
             };
         }

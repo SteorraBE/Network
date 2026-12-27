@@ -34,7 +34,8 @@ public record PlayerAuthInputPacket(
         float cameraOrientationZ,
         float rawMoveX,
         float rawMoveY,
-        BedrockInventory.ItemUse itemUse
+        BedrockInventory.ItemUse itemUse,
+        StackPackets.Request stackRequest
 ) implements BedrockPacket {
     public static final int FLAG_SNEAKING = 8;
     public static final int FLAG_SPRINTING = 20;
@@ -65,7 +66,20 @@ public record PlayerAuthInputPacket(
         this(pitch, yaw, positionX, positionY, positionZ, motionX, motionY, headYaw, inputFlags, inputMode,
                 playMode, interactionModel, interactRotationX, interactRotationY, inputTick, deltaX, deltaY, deltaZ,
                 blockActions, vehicleRotation, predictedVehicle, analogMoveX, analogMoveY, cameraOrientationX,
-                cameraOrientationY, cameraOrientationZ, rawMoveX, rawMoveY, null);
+                cameraOrientationY, cameraOrientationZ, rawMoveX, rawMoveY, null, null);
+    }
+
+    public PlayerAuthInputPacket(float pitch, float yaw, float positionX, float positionY, float positionZ,
+                                 float motionX, float motionY, float headYaw, List<Integer> inputFlags,
+                                 int inputMode, int playMode, int interactionModel, float interactRotationX,
+                                 float interactRotationY, long inputTick, float deltaX, float deltaY, float deltaZ,
+                                 List<BlockAction> blockActions, VehicleRotation vehicleRotation, Long predictedVehicle,
+                                 float analogMoveX, float analogMoveY, float cameraOrientationX, float cameraOrientationY,
+                                 float cameraOrientationZ, float rawMoveX, float rawMoveY, BedrockInventory.ItemUse itemUse) {
+        this(pitch, yaw, positionX, positionY, positionZ, motionX, motionY, headYaw, inputFlags, inputMode,
+                playMode, interactionModel, interactRotationX, interactRotationY, inputTick, deltaX, deltaY, deltaZ,
+                blockActions, vehicleRotation, predictedVehicle, analogMoveX, analogMoveY, cameraOrientationX,
+                cameraOrientationY, cameraOrientationZ, rawMoveX, rawMoveY, itemUse, null);
     }
 
     @Override
