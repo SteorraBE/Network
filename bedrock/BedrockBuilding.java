@@ -7,6 +7,7 @@ import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.api.block.BlockState;
 import com.jaiden.steorra.core.gameplay.BlockAttachments;
+import com.jaiden.steorra.core.gameplay.BlockConnections;
 import com.jaiden.steorra.core.gameplay.ChestPair;
 import com.jaiden.steorra.core.gameplay.HopperTransfers;
 import com.jaiden.steorra.core.gameplay.Bucket;
@@ -99,9 +100,9 @@ final class BedrockBuilding {
     }
 
     static Placement resolvePlacement(World world, BedrockInventory.ItemUse use, BlockPosition adjacent, float yaw) {
-        var material = ItemRegistry.MATERIALS.stream()
-                .filter(candidate -> candidate.itemId() == use.item().itemId()).findFirst().orElse(null);
-        if (material == null) return null;
+        int index = ItemRegistry.materialIndex(use.item().itemId());
+        if (index < 0) return null;
+        var material = ItemRegistry.MATERIALS.get(index);
         boolean sign = material.identifier().endsWith("_sign");
         if (!material.block() && !sign) return null;
         var type = world.blockStates().findType(sign
@@ -166,6 +167,9 @@ final class BedrockBuilding {
             state = withProperties(world, state, Map.of("minecraft:cardinal_direction", facing(yaw + 180)));
             if (state == null || material.identifier().equals(BlockAttachments.CHEST)
                     && !ChestPair.canPlace(world, adjacent, state)) return null;
+        } else if (material.identifier().equals("minecraft:carved_pumpkin")
+                || material.identifier().equals("minecraft:lit_pumpkin")) {
+            state = withProperties(world, state, Map.of("minecraft:cardinal_direction", facing(yaw + 180)));
         } else if (material.identifier().endsWith("_slab")) {
             if (support.identifier().equals(material.identifier())) {
                 boolean topSlab = "top".equals(support.properties().get(HALF));
@@ -194,7 +198,7 @@ final class BedrockBuilding {
             state = withProperties(world, state, Map.of("pillar_axis", axis));
         }
         return state != null && FluidFlow.canReplace(occupied)
-                ? new Placement(adjacent, occupied, state) : null;
+                ? new Placement(adjacent, occupied, BlockConnections.shape(world, adjacent, state)) : null;
     }
 
     private static String facing(float yaw) {
