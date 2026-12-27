@@ -1050,6 +1050,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private void closePlayer() {
+        releaseDestination(reservedDestination);
         Server server = Server.getInstance();
         if (player != null && player.initialized() && eventBus != null) {
             var quit = new PlayerQuitEvent(player, server != null && !server.isRunning());
@@ -1091,11 +1092,58 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
     }
 
+    private record Destination(World world) {}
+    private volatile Destination reservedDestination;
+
+    private synchronized Destination reserveDestination(World world) {
+        if (world == null || reservedDestination != null || transport.isClosed()) return null;
+        synchronized (world) {
+            if (world.closed()) return null;
+            world.retainChunk(world.spawn().x() >> 4, world.spawn().z() >> 4);
+            reservedDestination = new Destination(world);
+            return reservedDestination;
+        }
+    }
+
+    private synchronized void releaseDestination(Destination reservation) {
+        if (reservation == null || reservation != reservedDestination) return;
+        reservedDestination = null;
+        World target = reservation.world();
+        if (!target.closed()) target.releaseChunk(target.spawn().x() >> 4, target.spawn().z() >> 4);
+    }
+
     public void transferToWorld(SteorraPlayer requestedPlayer, World target, Consumer<Boolean> result) {
-        transport.execute(() -> startTransfer(requestedPlayer, target, null, result));
+        Destination reservation = reserveDestination(target);
+        if (reservation == null) {
+            result.accept(false);
+            return;
+        }
+        try {
+            transport.execute(() -> transferReserved(requestedPlayer, reservation, null, result));
+        } catch (RuntimeException failure) {
+            releaseDestination(reservation);
+            throw failure;
+        }
     }
 
     void startTransfer(SteorraPlayer requestedPlayer, World target, PortalLink link, Consumer<Boolean> result) {
+        transferReserved(requestedPlayer, reserveDestination(target), link, result);
+    }
+
+    private void transferReserved(SteorraPlayer requestedPlayer, Destination reservation, PortalLink link,
+                                  Consumer<Boolean> result) {
+        if (reservation == null || reservation != reservedDestination) {
+            result.accept(false);
+            return;
+        }
+        try {
+            beginTransfer(requestedPlayer, reservation.world(), link, result);
+        } finally {
+            if (pendingWorldChange == null) releaseDestination(reservation);
+        }
+    }
+
+    private void beginTransfer(SteorraPlayer requestedPlayer, World target, PortalLink link, Consumer<Boolean> result) {
         boolean accepted = state == State.PLAY && player == requestedPlayer && player != null
                 && player.initialized() && player.alive() && currentWorld != null && target != null
                 && !target.closed() && pendingWorldChange == null
@@ -1158,6 +1206,14 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (target == null || player == null || target.closed()) return;
         pendingWorldChange = null;
         pendingWorldChangeNanos = 0;
+        try {
+            arrive(target);
+        } finally {
+            releaseDestination(reservedDestination);
+        }
+    }
+
+    private void arrive(World target) {
         attachWorld(target);
         if (playerTracker != null) playerTracker.clearHook(this);
         advanceLocationEpoch();
