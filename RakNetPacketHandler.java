@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class RakNetPacketHandler extends SimpleChannelInboundHandler<DatagramPacket> {
     private static final int MAX_SESSIONS = 1024;
+    private final RakNetCookie cookies = new RakNetCookie();
     private final NetworkPolicy policy = NetworkPolicy.current();
     private final Map<InetSocketAddress, RakNetSession> sessions = new ConcurrentHashMap<>();
     private ScheduledFuture<?> maintenanceTask;
@@ -81,8 +82,12 @@ public final class RakNetPacketHandler extends SimpleChannelInboundHandler<Datag
 
         InetSocketAddress sender = packet.sender();
         int packetId = input.getUnsignedByte(input.readerIndex());
-        if (packetId != 1 && packetId != 2 && packetId != 5 && packetId != 7 && !sessions.containsKey(sender)) return;
-        if (!policy.allow(sender.getAddress(), true, false, System.nanoTime())) return;
+        if (packetId == 1 || packetId == 2 || packetId == 5 || packetId == 7) {
+            if (!policy.allowOffline(sender.getAddress(), System.nanoTime())) return;
+        } else if (!sessions.containsKey(sender)
+                || !policy.allow(sender.getAddress(), true, false, System.nanoTime())) {
+            return;
+        }
         switch (packetId) {
             case 0x01, 0x02 -> TimingsProfiler.time("UnconnectedPing",
                     () -> handleUnconnectedPing(ctx, sender, packet.recipient().getPort(), input));
@@ -158,29 +163,30 @@ public final class RakNetPacketHandler extends SimpleChannelInboundHandler<Datag
         }
 
         int mtu = clampMtu(datagramLength + RakNetConstants.IPV4_UDP_HEADER_SIZE);
-        ByteBuf output = Unpooled.buffer(28);
+        ByteBuf output = Unpooled.buffer(32);
         output.writeByte(0x06);
         output.writeBytes(RakNetConstants.magic());
         output.writeLong(RakNetInfo.SERVER_GUID);
-        output.writeBoolean(false);
+        output.writeBoolean(true);
+        output.writeInt(cookies.issue(sender, System.nanoTime()));
         output.writeShort(mtu);
         send(ctx, sender, output);
     }
 
     private void handleOpenConnectionRequest2(ChannelHandlerContext ctx, InetSocketAddress sender, ByteBuf input) {
-        if (input.readableBytes() < 34) {
-            return;
-        }
-
-        input.readUnsignedByte();
-        if (!readAndValidateMagic(input)) {
-            return;
-        }
-
-        RakNetCodec.readAddress(input);
-        if (input.readableBytes() < 10) {
-            return;
-        }
+        if (input.readableBytes() < 39) return;
+        input.skipBytes(1);
+        if (!readAndValidateMagic(input)) return;
+        int cookie = input.readInt();
+        if (input.readUnsignedByte() != 0 || !cookies.valid(sender, cookie, System.nanoTime())) return;
+        int version = input.getUnsignedByte(input.readerIndex());
+        int addressBytes = switch (version) {
+            case 4 -> 7;
+            case 6 -> 29;
+            default -> 0;
+        };
+        if (addressBytes == 0 || input.readableBytes() != addressBytes + 10) return;
+        input.skipBytes(addressBytes);
         int mtu = clampMtu(input.readUnsignedShort());
         long clientGuid = input.readLong();
 

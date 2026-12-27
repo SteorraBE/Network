@@ -18,6 +18,7 @@ public final class NetworkPolicy {
     private final long queueNanos;
     private final com.jaiden.steorra.core.admin.AccessRules access;
     public com.jaiden.steorra.core.admin.AccessRules access() { return access; }
+    private final Bucket[] offline = new Bucket[1024];
     private final Source overflow;
     private final Semaphore authentication = new Semaphore(32);
 
@@ -28,6 +29,7 @@ public final class NetworkPolicy {
         packets = number(config, "packets-per-second", 300, 30, 10000);
         datagrams = number(config, "datagrams-per-ip-second", 2000, 100, 100000);
         connections = number(config, "connections-per-ip-minute", 30, 1, 10000);
+        Arrays.setAll(offline, ignored -> new Bucket(datagrams, 1));
         overflow = new Source(datagrams, connections);
         int protocol = number(config, "protocol", BedrockProtocol.PROTOCOL_VERSION, 1, Integer.MAX_VALUE);
         if (protocol != BedrockProtocol.PROTOCOL_VERSION)
@@ -97,6 +99,10 @@ public final class NetworkPolicy {
     public synchronized void leave(UUID id) {
         waiting.remove(id);
         active.remove(id);
+    }
+
+    synchronized boolean allowOffline(InetAddress address, long now) {
+        return address != null && offline[Math.floorMod(address.hashCode(), offline.length)].take(1, now);
     }
 
     public synchronized boolean allow(InetAddress address, boolean datagram, boolean connecting, long now) {

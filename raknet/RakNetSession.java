@@ -20,6 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Deque;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 public final class RakNetSession implements BedrockTransport {
     private static final int MAX_ORDER_CHANNELS = 32;
@@ -59,6 +61,10 @@ public final class RakNetSession implements BedrockTransport {
     private final int[] outgoingOrderIndex = new int[MAX_ORDER_CHANNELS];
 
     private State state = State.CONNECTING;
+    private static final int ACK_DELAY_MILLIS = 10;
+    private final int[] pendingAcks = new int[128];
+    private int ackCount;
+    private ScheduledFuture<?> ackTask;
     private int highestIncomingDatagram = -1;
     private int outgoingDatagramSequence;
     private int outgoingReliableIndex;
@@ -120,7 +126,7 @@ public final class RakNetSession implements BedrockTransport {
         }
 
         int sequence = RakNetCodec.readUnsignedTriadLE(datagram);
-        sendAck(sequence);
+        queueAck(sequence);
 
         if (receivedDatagrams.putIfAbsent(sequence, Boolean.TRUE) != null) {
             return;
@@ -258,6 +264,9 @@ public final class RakNetSession implements BedrockTransport {
             return;
         }
         state = State.CLOSED;
+        if (ackTask != null) ackTask.cancel(false);
+        ackTask = null;
+        ackCount = 0;
         bedrockSession.close();
         sentDatagrams.clear();
         pendingReliableFrames.clear();
@@ -664,13 +673,37 @@ public final class RakNetSession implements BedrockTransport {
         buffer.writeBytes(payload);
     }
 
-    private void sendAck(int sequence) {
-        ByteBuf output = Unpooled.buffer(7);
+    private void queueAck(int sequence) {
+        pendingAcks[ackCount++] = sequence;
+        if (ackCount == pendingAcks.length) {
+            if (ackTask != null) ackTask.cancel(false);
+            flushAcks();
+        } else if (ackTask == null) {
+            ackTask = context.executor().schedule(this::flushAcks, ACK_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void flushAcks() {
+        ackTask = null;
+        int count = ackCount;
+        ackCount = 0;
+        if (count == 0 || isClosed()) return;
+        Arrays.sort(pendingAcks, 0, count);
+        ByteBuf output = context.alloc().ioBuffer(3 + count * 4);
         output.writeByte(0xC0);
-        output.writeShort(1);
-        output.writeByte(1);
-        RakNetCodec.writeUnsignedTriadLE(output, sequence);
-        sendRaw(toByteArray(output));
+        output.writeShort(0);
+        int records = 0;
+        for (int i = 0; i < count;) {
+            int start = pendingAcks[i++];
+            int end = start;
+            while (i < count && pendingAcks[i] <= end + 1) end = pendingAcks[i++];
+            output.writeBoolean(start == end);
+            RakNetCodec.writeUnsignedTriadLE(output, start);
+            if (start != end) RakNetCodec.writeUnsignedTriadLE(output, end);
+            records++;
+        }
+        output.setShort(1, records);
+        context.writeAndFlush(new DatagramPacket(output, remoteAddress));
     }
 
     private void sendNackRange(int start, int end) {
