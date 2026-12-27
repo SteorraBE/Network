@@ -12,6 +12,7 @@ import org.jose4j.jwt.consumer.JwtConsumerBuilder;
 import org.jose4j.jwt.consumer.JwtContext;
 import org.jose4j.jwx.HeaderParameterNames;
 import org.jose4j.keys.resolvers.HttpsJwksVerificationKeyResolver;
+import org.jose4j.keys.resolvers.VerificationKeyResolver;
 import org.jose4j.lang.JoseException;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -24,15 +25,14 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Clock;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 public final class BedrockAuthService {
-    private static final int AUTH_FULL = 0;
-    private static final int AUTH_GUEST = 1;
-    private static final int AUTH_SELF_SIGNED = 2;
+    private static final long AUTH_FULL = 0L;
 
     private static final String MOJANG_PUBLIC_KEY_BASE64 =
             "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAECRXueJeTDqNRRgJi/vlRufByu/2G0i2Ebt6YMar5QX/R0DIIyrJMcUpruK4QveTfJSTp3Shlq4Gk34cD/4GUWwkv0DVuzeuB+tXija7HBxii03NHDbPAD0AKnLr2wdAp";
@@ -46,33 +46,38 @@ public final class BedrockAuthService {
     );
     private static final ECPublicKey MOJANG_PUBLIC_KEY = parseEcKey(MOJANG_PUBLIC_KEY_BASE64);
 
+    private final Clock clock;
+    private final ECPublicKey certificateAuthority;
     private volatile JwtConsumer onlineTokenConsumer;
+
+    public BedrockAuthService() {
+        clock = Clock.systemUTC();
+        certificateAuthority = MOJANG_PUBLIC_KEY;
+    }
+
+    BedrockAuthService(Clock clock, ECPublicKey certificateAuthority, String issuer, VerificationKeyResolver resolver) {
+        this.clock = clock;
+        this.certificateAuthority = certificateAuthority;
+        onlineTokenConsumer = onlineVerifier(issuer, resolver);
+    }
 
     public BedrockIdentity authenticate(LoginPacket packet) throws Exception {
         Map<String, Object> authInfo = parseJsonObject(packet.authInfoJson(), "authentication info");
-        int authType = requireNumber(authInfo, "AuthenticationType").intValue();
-        if (authType == AUTH_GUEST) {
-            throw new IllegalArgumentException("Guest/split-screen Bedrock authentication is not supported");
-        }
-        if (authType != AUTH_FULL && authType != AUTH_SELF_SIGNED) {
-            throw new IllegalArgumentException("Unknown Bedrock AuthenticationType " + authType);
+        if (!(authInfo.get("AuthenticationType") instanceof Long type) || type != AUTH_FULL) {
+            throw new IllegalArgumentException("Full online Bedrock authentication is required");
         }
 
+        if (authInfo.containsKey("Token") && !(authInfo.get("Token") instanceof String)) {
+            throw new IllegalArgumentException("Invalid Bedrock token type");
+        }
         String token = optionalString(authInfo, "Token");
         String certificate = optionalString(authInfo, "Certificate");
 
         IdentityClaims identityClaims;
         if (!token.isEmpty()) {
-            if (authType == AUTH_SELF_SIGNED) {
-                throw new IllegalArgumentException("Self-signed Bedrock login rejected while online authentication is enabled");
-            }
             identityClaims = validateOnlineToken(token);
         } else if (!certificate.isEmpty()) {
-            LegacyValidation validation = validateLegacyCertificate(certificate);
-            identityClaims = validation.claims();
-            if (!validation.authenticated() || authType == AUTH_SELF_SIGNED) {
-                throw new IllegalArgumentException("Untrusted Bedrock certificate chain rejected while online authentication is enabled");
-            }
+            identityClaims = validateLegacyCertificate(certificate);
         } else {
             throw new IllegalArgumentException("Login authentication info contains neither Token nor Certificate");
         }
@@ -90,6 +95,11 @@ public final class BedrockAuthService {
     }
 
     private IdentityClaims validateOnlineToken(String token) throws Exception {
+        JsonWebSignature signature = new JsonWebSignature();
+        signature.setCompactSerialization(token);
+        if (!AlgorithmIdentifiers.RSA_USING_SHA256.equals(signature.getAlgorithmHeaderValue())) {
+            throw new IllegalArgumentException("Online multiplayer tokens require RS256");
+        }
         JwtContext context = getOnlineTokenConsumer().process(token);
         Map<String, Object> claims = context.getJwtClaims().getClaimsMap();
 
@@ -109,23 +119,18 @@ public final class BedrockAuthService {
         );
     }
 
-    private LegacyValidation validateLegacyCertificate(String certificateJson) throws Exception {
+    private IdentityClaims validateLegacyCertificate(String certificateJson) throws Exception {
         Map<String, Object> certificate = parseJsonObject(certificateJson, "certificate chain");
         Object chainValue = certificate.get("chain");
         if (!(chainValue instanceof List<?> chain) || chain.isEmpty()) {
             throw new IllegalArgumentException("Certificate does not contain a JWT chain");
         }
 
-        if (chain.size() == 1) {
-            JsonWebSignature identity = new JsonWebSignature();
-            identity.setCompactSerialization(requireChainString(chain.get(0), 0));
-            Map<String, Object> payload = parseJsonObject(identity.getUnverifiedPayload(), "offline identity JWT");
-            return new LegacyValidation(false, legacyIdentityClaims(payload));
-        }
         if (chain.size() != 3) {
             throw new IllegalArgumentException("Unexpected Bedrock certificate chain length " + chain.size());
         }
 
+        long now = clock.instant().getEpochSecond();
         ECPublicKey currentKey = null;
         Map<String, Object> payload = null;
         for (int index = 0; index < chain.size(); index++) {
@@ -148,15 +153,21 @@ public final class BedrockAuthService {
             if (!signature.verifySignature()) {
                 throw new IllegalArgumentException("Invalid signature in Bedrock certificate chain entry " + index);
             }
-            if (index == 1 && !currentKey.equals(MOJANG_PUBLIC_KEY)) {
+            if (index == 1 && !currentKey.equals(certificateAuthority)) {
                 throw new IllegalArgumentException("Bedrock certificate chain is not signed by Mojang");
             }
 
             payload = parseJsonObject(signature.getUnverifiedPayload(), "identity JWT");
+            if (!(payload.get("exp") instanceof Long expiry) || expiry <= now) {
+                throw new IllegalArgumentException("Missing, invalid or expired certificate at entry " + index);
+            }
+            if (payload.containsKey("nbf") && (!(payload.get("nbf") instanceof Long start) || start > now)) {
+                throw new IllegalArgumentException("Invalid or premature certificate at entry " + index);
+            }
             currentKey = parseEcKey(requireString(payload, "identityPublicKey"));
         }
 
-        return new LegacyValidation(true, legacyIdentityClaims(payload));
+        return legacyIdentityClaims(payload);
     }
 
     private static IdentityClaims legacyIdentityClaims(Map<String, Object> payload) {
@@ -215,15 +226,20 @@ public final class BedrockAuthService {
 
             HttpsJwks jwks = new HttpsJwks(jwksUri);
             HttpsJwksVerificationKeyResolver resolver = new HttpsJwksVerificationKeyResolver(jwks);
-            onlineTokenConsumer = new JwtConsumerBuilder()
-                    .setVerificationKeyResolver(resolver)
-                    .setRequireExpirationTime()
-                    .setRequireSubject()
-                    .setExpectedAudience(true, MULTIPLAYER_AUDIENCE)
-                    .setExpectedIssuer(issuer)
-                    .build();
+            onlineTokenConsumer = onlineVerifier(issuer, resolver);
             return onlineTokenConsumer;
         }
+    }
+
+    private static JwtConsumer onlineVerifier(String issuer, VerificationKeyResolver resolver) {
+        return new JwtConsumerBuilder()
+                .setJwsAlgorithmConstraints(ConstraintType.PERMIT, AlgorithmIdentifiers.RSA_USING_SHA256)
+                .setVerificationKeyResolver(resolver)
+                .setRequireExpirationTime()
+                .setRequireSubject()
+                .setExpectedAudience(true, MULTIPLAYER_AUDIENCE)
+                .setExpectedIssuer(issuer)
+                .build();
     }
 
     private static Map<String, Object> readJsonUrl(String address) throws IOException, JoseException {
@@ -287,14 +303,6 @@ public final class BedrockAuthService {
         return object;
     }
 
-    private static Number requireNumber(Map<String, Object> parent, String key) {
-        Object value = parent.get(key);
-        if (!(value instanceof Number number)) {
-            throw new IllegalArgumentException("Missing numeric field '" + key + "'");
-        }
-        return number;
-    }
-
     private static String requireString(Map<String, Object> parent, String key) {
         String value = optionalString(parent, key);
         if (value.isEmpty()) {
@@ -322,8 +330,5 @@ public final class BedrockAuthService {
             String minecraftId,
             PublicKey publicKey
     ) {
-    }
-
-    private record LegacyValidation(boolean authenticated, IdentityClaims claims) {
     }
 }

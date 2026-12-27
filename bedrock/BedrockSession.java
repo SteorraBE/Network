@@ -131,6 +131,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         PLAY
     }
 
+    private final BedrockAuthService authentication;
     private final NetworkPolicy policy = NetworkPolicy.current();
     private final NetworkPolicy.Bucket packets = policy.packetBudget();
     private final NetworkPolicy.Bucket inboundBytes = new NetworkPolicy.Bucket(16 * 1024 * 1024, 2);
@@ -184,6 +185,11 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     };
 
     public BedrockSession(BedrockTransport transport) {
+        this(transport, AUTH_SERVICE);
+    }
+
+    BedrockSession(BedrockTransport transport, BedrockAuthService authentication) {
+        this.authentication = authentication;
         this.transport = transport;
         Server server = Server.getInstance();
         eventBus = server == null ? null : server.getEventBus();
@@ -434,7 +440,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private void authenticateOffThread(LoginPacket packet) {
         TimingsProfiler.startSection("Authentication");
         try {
-            BedrockIdentity authenticatedIdentity = AUTH_SERVICE.authenticate(packet);
+            BedrockIdentity authenticatedIdentity = authentication.authenticate(packet);
             if (transport.bindsLoginIdentity()) {
                 transport.execute(() -> finishTransportAuthentication(authenticatedIdentity));
                 return;
@@ -493,9 +499,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (transport.isClosed()) {
             return;
         }
-        String message = exception.getMessage();
-        System.out.println("[Auth] Login rejected: " + exception.getClass().getSimpleName() +
-                (message == null ? "" : ": " + message));
+        System.out.println("[Auth] Login rejected: " + exception.getClass().getSimpleName());
         transport.close("Bedrock authentication failed");
     }
 
@@ -521,7 +525,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
         state = State.RESOURCE_PACKS;
         sendPacket(new PlayStatusPacket(PlayStatusPacket.LOGIN_SUCCESS), true);
-        var pack = Server.getInstance().getNativeItemPack();
+        var server = Server.getInstance();
+        var pack = server == null ? null : server.getNativeItemPack();
         sendPacket(pack == null ? ResourcePacksInfoPacket.empty()
                 : new ResourcePacksInfoPacket(true, true, false, false, new java.util.UUID(0, 0), "",
                         List.of(new ResourcePacksInfoPacket.Entry(pack.id().toString(), pack.version(), pack.size()))), true);

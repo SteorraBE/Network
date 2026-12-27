@@ -10,6 +10,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.SimpleChannelInboundHandler;
 import org.cloudburstmc.netty.channel.nethernet.NetherNetChannel;
+import org.cloudburstmc.netty.channel.nethernet.NetherNetChildChannel;
 import org.cloudburstmc.netty.util.nethernet.TransportIdentityBinding;
 
 import java.net.InetSocketAddress;
@@ -101,6 +102,9 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
 
     @Override
     public void bindLoginIdentity(PublicKey key) {
+        if (!(channel instanceof NetherNetChildChannel)) {
+            throw new IllegalArgumentException("Missing NetherNet client channel");
+        }
         String mismatch = TransportIdentityBinding.mismatch(channel, key);
         if (mismatch != null) throw new IllegalArgumentException(mismatch);
     }
