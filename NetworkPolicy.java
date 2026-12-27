@@ -18,7 +18,8 @@ public final class NetworkPolicy {
     private final long queueNanos;
     private final com.jaiden.steorra.core.admin.AccessRules access;
     public com.jaiden.steorra.core.admin.AccessRules access() { return access; }
-    private final Bucket[] offline = new Bucket[1024];
+    private final OfflineWindow[] offline = new OfflineWindow[1024];
+    private final OfflineWindow offlineGlobal;
     private final Source overflow;
     private final Semaphore authentication = new Semaphore(32);
 
@@ -29,7 +30,9 @@ public final class NetworkPolicy {
         packets = number(config, "packets-per-second", 300, 30, 10000);
         datagrams = number(config, "datagrams-per-ip-second", 2000, 100, 100000);
         connections = number(config, "connections-per-ip-minute", 30, 1, 10000);
-        Arrays.setAll(offline, ignored -> new Bucket(datagrams, 1));
+        int perBucket = number(config, "offline-packets-per-bucket-second", 32, 1, 256);
+        offlineGlobal = new OfflineWindow(number(config, "offline-packets-global-second", 512, 1, 100000));
+        Arrays.setAll(offline, ignored -> new OfflineWindow(perBucket));
         overflow = new Source(datagrams, connections);
         int protocol = number(config, "protocol", BedrockProtocol.PROTOCOL_VERSION, 1, Integer.MAX_VALUE);
         if (protocol != BedrockProtocol.PROTOCOL_VERSION)
@@ -102,7 +105,34 @@ public final class NetworkPolicy {
     }
 
     synchronized boolean allowOffline(InetAddress address, long now) {
-        return address != null && offline[Math.floorMod(address.hashCode(), offline.length)].take(1, now);
+        if (address == null || !offlineGlobal.available(now)) return false;
+        OfflineWindow bucket = offline[Math.floorMod(address.hashCode(), offline.length)];
+        if (!bucket.available(now)) return false;
+        bucket.record(now);
+        offlineGlobal.record(now);
+        return true;
+    }
+
+    private static final class OfflineWindow {
+        private final long[] timestamps;
+        private int next;
+        private boolean full;
+
+        OfflineWindow(int limit) {
+            timestamps = new long[limit];
+        }
+
+        boolean available(long now) {
+            return !full || now - timestamps[next] >= 1_000_000_000L;
+        }
+
+        void record(long now) {
+            timestamps[next++] = now;
+            if (next == timestamps.length) {
+                next = 0;
+                full = true;
+            }
+        }
     }
 
     public synchronized boolean allow(InetAddress address, boolean datagram, boolean connecting, long now) {
