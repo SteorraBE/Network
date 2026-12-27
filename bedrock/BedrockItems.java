@@ -1,0 +1,79 @@
+package com.jaiden.steorra.core.network.bedrock;
+
+import com.jaiden.steorra.core.gameplay.SplashPotion;
+import com.jaiden.steorra.core.gameplay.Brewing;
+import com.jaiden.steorra.core.gameplay.CraftingRecipe;
+import com.jaiden.steorra.api.block.BlockStateRegistry;
+import com.jaiden.steorra.api.world.World;
+import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
+import com.jaiden.steorra.core.network.bedrock.registry.BedrockBlockRuntimeRegistry;
+import com.jaiden.steorra.core.player.ItemRegistry;
+import com.jaiden.steorra.core.player.BuildingInventory;
+import com.jaiden.steorra.api.item.NativeItemRegistry;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+final class BedrockItems {
+    private static final Map<BedrockBlockRuntimeRegistry, Map<BlockStateRegistry, byte[]>> RECIPES = new WeakHashMap<>();
+
+    private BedrockItems() {}
+
+    static synchronized byte[] craftingBatch(World world, BedrockBlockRuntimeRegistry runtimeIds) {
+        var batches = RECIPES.computeIfAbsent(runtimeIds, ignored -> new WeakHashMap<>());
+        return batches.computeIfAbsent(world.blockStates(), ignored -> {
+            var recipes = CraftingRecipe.recipes(CraftingRecipe.Station.TABLE).stream().map(recipe ->
+                    new BedrockInventory.Recipe("steorra:" + recipe.name().toLowerCase(Locale.ROOT),
+                            recipe.shapeless() ? 0 : recipe.pattern().getFirst().length(),
+                            recipe.pattern().size(), recipe.descriptors(),
+                            BedrockBuilding.stack(world, recipe.output(), runtimeIds))).toList();
+            return BedrockBatch.encode(new BedrockInventory.CraftingData(recipes), true);
+        });
+    }
+
+    static List<BedrockInventory.ItemStack> catalogue(World world, BedrockBlockRuntimeRegistry runtimeIds) {
+        var items = new ArrayList<BedrockInventory.ItemStack>();
+        for (int index = 0; index < ItemRegistry.MATERIALS.size(); index++) {
+            var item = BedrockBuilding.stack(world, new BuildingInventory.Stack(index, 1), runtimeIds);
+            if (item.itemId() != 0) items.add(item);
+        }
+        items.add(BedrockBuilding.stack(world, Brewing.drink(Brewing.AWKWARD), runtimeIds));
+        for (var potion : SplashPotion.values()) {
+            items.add(BedrockBuilding.stack(world, Brewing.drink(potion.variant), runtimeIds));
+            if (potion != SplashPotion.HEALING_II) items.add(BedrockBuilding.stack(world, potion.stack(), runtimeIds));
+        }
+        return items;
+    }
+
+    static BuildingInventory.Stack resolve(World world, BedrockInventory.ItemStack item,
+                                                   BedrockBlockRuntimeRegistry runtimeIds) {
+        if (item.itemId() == 0) return item.count() == 0 ? BuildingInventory.Stack.EMPTY : null;
+        if (item.itemId() == ItemRegistry.POTION_ID) {
+            if (!Brewing.supported(item.metadata()) || item.count() != 1 || item.damage() != 0 || item.blockRuntimeId() != 0)
+                return null;
+            if (item.itemData().equals(com.jaiden.steorra.api.item.ItemMetadata.EMPTY)) return Brewing.drink(item.metadata());
+            if (Brewing.variant(item.itemData()) != item.metadata()) return null;
+        } else if (item.itemId() == ItemRegistry.SPLASH_POTION_ID) {
+            var potion = SplashPotion.byVariant(item.metadata());
+            if (potion == null || item.count() != 1 || item.damage() != 0 || item.blockRuntimeId() != 0) return null;
+            if (item.itemData().equals(com.jaiden.steorra.api.item.ItemMetadata.EMPTY)) return potion.stack();
+            if (SplashPotion.from(item.itemData()) != potion) return null;
+        } else if (item.count() <= 0 || item.count() > ItemRegistry.STACK_SIZE || item.metadata() != 0) return null;
+        var nativeItem = NativeItemRegistry.global().find(item.itemId());
+        if (nativeItem != null && !nativeItem.identifier().equals(item.itemData().customId())) return null;
+        int i = nativeItem == null ? ItemRegistry.materialIndex(item.itemId()) : nativeItem.baseMaterialIndex();
+        if (i < 0 || item.damage() < 0) return null;
+        BuildingInventory.Stack stack;
+        try {
+            stack = new BuildingInventory.Stack(i, item.count(), item.damage(), item.itemData());
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        var canonical = BedrockBuilding.stack(world, stack, runtimeIds);
+        return canonical.itemId() != 0
+                && (item.blockRuntimeId() == 0 || canonical.blockRuntimeId() == item.blockRuntimeId()) ? stack : null;
+    }
+}
