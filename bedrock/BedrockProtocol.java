@@ -73,6 +73,9 @@ public final class BedrockProtocol {
     public static final int UPDATE_ABILITIES_PACKET = 0xBB;
     public static final int REQUEST_NETWORK_SETTINGS_PACKET = 0xC1;
     public static final int SET_PLAYER_INVENTORY_OPTIONS_PACKET = 0x133;
+    public static final int PLAYER_START_ITEM_COOLDOWN_PACKET = 0xB0;
+    public static final int SET_PLAYER_FURNACE_OPTIONS_PACKET = 0x15F;
+    public static final int PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET = 0x16C;
     public static final int SERVERBOUND_LOADING_SCREEN_PACKET = 0x138;
     public static final int JIGSAW_STRUCTURE_DATA_PACKET = 0x139;
     public static final int VOXEL_SHAPES_PACKET = 0x151;

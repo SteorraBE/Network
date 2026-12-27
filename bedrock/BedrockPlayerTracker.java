@@ -677,7 +677,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
             Objects.requireNonNull(data, "metadata");
             var metadata = new PlayerActorDataPacket(player.entityRuntimeId(), data.breathing(), data.air(),
                     player.gameMode() == 6, data.sprinting(), data.crouching(), data.swimming(), data.height(), 0, true,
-                    data.usingItem(), data.burning());
+                    data.usingItem(), data.burning(), data.hideArmor());
             var position = new Position(player.x(), player.y(), player.z(), player.pitch(), player.yaw(),
                     player.headYaw(), player.onGround(), new ChunkPos(player.chunkX(), player.chunkZ()));
             return new Snapshot(player.world(), new PlayerListPacket.Entry(player.uniqueId(), player.entityUniqueId(),

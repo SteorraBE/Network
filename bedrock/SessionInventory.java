@@ -47,6 +47,7 @@ final class SessionInventory {
         this.session = session;
     }
 
+    BedrockInventory.FurnaceOptions furnaceOptions;
     BedrockInventory.ScreenOptions options = new BedrockInventory.ScreenOptions();
     private final NetworkPolicy.Bucket picks = new NetworkPolicy.Bucket(8, 1);
 
@@ -494,7 +495,10 @@ final class SessionInventory {
             if (pair != null) sendChestData(pair.other(position));
         }
         if (kind == ContainerKind.HOPPER) session.sendPacket(new BedrockInventory.HopperData(networkPosition(position)), true);
-        if (kind == ContainerKind.FURNACE) session.sendPacket(new BedrockInventory.FurnaceData(networkPosition(position)), true);
+        if (kind == ContainerKind.FURNACE) {
+            session.sendPacket(new BedrockInventory.FurnaceData(networkPosition(position)), true);
+            if (furnaceOptions != null) session.sendPacket(furnaceOptions, true);
+        }
         session.sendPacket(new BedrockInventory.OpenPlayerInventory(networkPosition(position), containerId, kind.type), true);
         sendCursor(session.player.activeInventory());
         if (kind == ContainerKind.TABLE) sendCraftingGrid();

@@ -250,15 +250,19 @@ final class SessionMovement {
             session.hazards.respirationTicks = 0;
             session.hazards.drowningTicks = 0;
         }
+        return syncPlayerMetadata(sprinting, breathing);
+    }
+
+    boolean syncPlayerMetadata(boolean sprinting, boolean breathing) {
         PlayerActorDataPacket data = new PlayerActorDataPacket(
                 session.player.entityRuntimeId(), breathing, session.hazards.air, session.player.gameMode() == 6, sprinting,
                 posture == Posture.CROUCHING, posture == Posture.SWIMMING, posture.height(), session.player.inputTick(), false,
-                session.survival.isEating() || session.projectiles.isDrawingBow(), session.hazards.burnTicks > 0);
+                session.survival.isEating() || session.projectiles.isDrawingBow(), session.hazards.burnTicks > 0, session.client.armorHidden());
         PlayerActorDataPacket previous = lastActorData;
         if (previous == null || previous.breathing() != data.breathing() || previous.swimming() != data.swimming()
                 || previous.crouching() != data.crouching() || previous.sprinting() != data.sprinting()
                 || previous.spectator() != data.spectator() || previous.usingItem() != data.usingItem()
-                || previous.burning() != data.burning()
+                || previous.burning() != data.burning() || previous.hideArmor() != data.hideArmor()
                 || Math.abs(previous.air() - session.hazards.air) >= 10
                 || session.hazards.air == 0 && previous.air() != 0) {
             session.sendPacket(data, true);

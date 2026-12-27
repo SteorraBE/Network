@@ -46,6 +46,7 @@ final class SessionHazards {
         if (!hazardTickQueued.compareAndSet(false, true)) return;
         session.transport.execute(() -> {
             try {
+                session.projectiles.tickCooldowns();
                 session.travel.tick();
                 if (!session.transport.isClosed() && session.state() == BedrockSession.State.PLAY && session.player != null && session.player.initialized()
                         && session.player.alive()) tickHazards();

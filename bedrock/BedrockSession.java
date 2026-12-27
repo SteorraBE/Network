@@ -384,6 +384,11 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             if (request.playerOrigin()) handleCommand(request.command());
         } else if (decoded instanceof NetworkStackLatencyPacket ping) {
             client.latency(ping);
+        } else if (decoded instanceof BedrockInventory.ArmorVisibility visibility) {
+            client.setArmorHidden(visibility.hidden());
+        } else if (decoded instanceof BedrockInventory.FurnaceOptions options) {
+            if ((state == State.PLAY || state == State.AWAITING_START_GAME)
+                    && options.type() == BedrockInventory.FurnaceOptions.FURNACE) inventory.furnaceOptions = options;
         } else if (decoded instanceof BedrockInventory.ScreenOptions options) {
             if (state == State.PLAY || state == State.AWAITING_START_GAME) inventory.options = options;
         } else if (decoded instanceof BlockPickRequestPacket pick) {

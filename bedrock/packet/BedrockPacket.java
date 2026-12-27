@@ -7,6 +7,7 @@ public sealed interface BedrockPacket permits PlayerNameTagPacket, MobEffectPack
         MoveActorAbsolutePacket,
         BedrockInventory.Content, BedrockInventory.CreativeContent, BedrockInventory.Abilities, BedrockInventory.CursorItem,
         BedrockInventory.CraftingData, BedrockInventory.ScreenOptions, BedrockInventory.ArmorEquipment,
+        BedrockInventory.FurnaceOptions, BedrockInventory.ArmorVisibility, BedrockInventory.ItemCooldown,
         BedrockInventory.FurnaceProperty, BedrockInventory.UiItem,
         BedrockInventory.FinishedEating, BedrockInventory.Attack, BedrockInventory.ActorUse, BedrockInventory.HotbarItem,
         BedrockInventory.CloseContainer, BedrockInventory.OpenPlayerInventory, BedrockInventory.Equipment, BedrockInventory.ItemRegistry,

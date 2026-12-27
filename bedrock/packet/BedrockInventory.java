@@ -72,6 +72,30 @@ public final class BedrockInventory {
         @Override public int packetId() { return BedrockProtocol.INVENTORY_SLOT_PACKET; }
     }
 
+    public record FurnaceOptions(int type, int tab, boolean filtering, int layout) implements BedrockPacket {
+        public static final int FURNACE = 1;
+
+        public FurnaceOptions {
+            if (type < 0 || type > 3 || tab < 0 || tab > 5 || layout < 0 || layout > 2)
+                throw new IllegalArgumentException("Invalid furnace options");
+        }
+
+        @Override public int packetId() { return BedrockProtocol.SET_PLAYER_FURNACE_OPTIONS_PACKET; }
+    }
+
+    public record ArmorVisibility(boolean hidden) implements BedrockPacket {
+        @Override public int packetId() { return BedrockProtocol.PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET; }
+    }
+
+    public record ItemCooldown(String category, int ticks) implements BedrockPacket {
+        public ItemCooldown {
+            if (category == null || category.isBlank() || ticks < 0)
+                throw new IllegalArgumentException("Invalid item cooldown");
+        }
+
+        @Override public int packetId() { return BedrockProtocol.PLAYER_START_ITEM_COOLDOWN_PACKET; }
+    }
+
     public record ScreenOptions(int leftTab, int rightTab, boolean filtering, int inventoryLayout,
                                 int craftingLayout) implements BedrockPacket {
         public ScreenOptions() { this(5, 2, true, 2, 0); }

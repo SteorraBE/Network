@@ -5,7 +5,7 @@ import com.jaiden.steorra.core.player.PlayerCollision;
 
 public record PlayerActorDataPacket(long runtimeEntityId, boolean breathing, short air, boolean spectator,
                                     boolean sprinting, boolean crouching, boolean swimming, float height, long tick,
-                                    boolean showName, boolean usingItem, boolean burning)
+                                    boolean showName, boolean usingItem, boolean burning, boolean hideArmor)
         implements BedrockPacket {
     public static final short MAX_AIR = 300;
     static final float WIDTH = PlayerCollision.WIDTH;
@@ -33,6 +33,13 @@ public record PlayerActorDataPacket(long runtimeEntityId, boolean breathing, sho
                                  boolean sprinting, boolean crouching, boolean swimming, float height, long tick, boolean showName) {
         this(runtimeEntityId, breathing, air, spectator, sprinting, crouching, swimming, height, tick, showName,
                 false, false);
+    }
+
+    public PlayerActorDataPacket(long runtimeEntityId, boolean breathing, short air, boolean spectator,
+                                 boolean sprinting, boolean crouching, boolean swimming, float height, long tick,
+                                 boolean showName, boolean usingItem, boolean burning) {
+        this(runtimeEntityId, breathing, air, spectator, sprinting, crouching, swimming, height, tick, showName,
+                usingItem, burning, false);
     }
 
     long flags() {

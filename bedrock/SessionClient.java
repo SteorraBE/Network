@@ -13,6 +13,19 @@ final class SessionClient {
     private final NetworkPolicy.Bucket emotes = new NetworkPolicy.Bucket(4, 2);
     volatile EmoteListPacket equipped;
     private boolean flying;
+    private final NetworkPolicy.Bucket armorChanges = new NetworkPolicy.Bucket(4, 1);
+    private boolean armorHidden;
+
+    boolean armorHidden() { return armorHidden; }
+
+    void setArmorHidden(boolean hidden) {
+        var data = session.movement.lastActorData;
+        if (data == null || !session.buildingReady() || hidden == armorHidden
+                || !armorChanges.take(1, System.nanoTime())) return;
+        armorHidden = hidden;
+        session.movement.syncPlayerMetadata(data.sprinting(), data.breathing());
+        session.publishPlayerState();
+    }
 
     SessionClient(BedrockSession session) { this.session = session; }
 

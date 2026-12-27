@@ -19,9 +19,16 @@ import java.util.concurrent.CompletableFuture;
 final class SessionProjectiles {
     private final BedrockSession session;
 
+    private static final BedrockInventory.ItemCooldown PEARL_COOLDOWN =
+            new BedrockInventory.ItemCooldown("ender_pearl", 20);
+    private int pearlTicks;
     private long lastThrowNanos;
     private long lastRodUse;
     private BowDraw drawingBow;
+
+    void tickCooldowns() {
+        if (pearlTicks > 0) pearlTicks--;
+    }
 
     SessionProjectiles(BedrockSession session) {
         this.session = session;
@@ -60,8 +67,14 @@ final class SessionProjectiles {
     }
 
     boolean handleThrow(BedrockInventory.ItemUse use, float yaw, float pitch) {
+        return handleThrow(use, yaw, pitch, System.nanoTime());
+    }
+
+    boolean handleThrow(BedrockInventory.ItemUse use, float yaw, float pitch, long now) {
         int id = use.item().itemId();
         if (id != ItemRegistry.ENDER_PEARL_ID && id != ItemRegistry.SPLASH_POTION_ID) return false;
+        if (!session.buildingReady()) return true;
+        if (id == ItemRegistry.ENDER_PEARL_ID && pearlTicks > 0) return true;
         if (session.playerTracker == null || !session.canUseInventory() || session.movement.awaitingTeleport || session.inventory.openContainer != null
                 || session.inventory.playerInventoryOpen || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
                 || use.slot() != session.player.selectedSlot()) {
@@ -72,7 +85,6 @@ final class SessionProjectiles {
         int mode = session.player.gameMode();
         var held = before.contents().slots().get(use.slot());
         var actual = BedrockBuilding.stack(session.currentWorld, held, session.blockRuntimeIds);
-        long now = System.nanoTime();
         if (actual.itemId() != id || actual.metadata() != use.item().metadata() || use.item().count() <= 0
                 || lastThrowNanos != 0 && now - lastThrowNanos < 50_000_000L) {
             session.inventory.sendBuildingInventory(false);
@@ -92,6 +104,10 @@ final class SessionProjectiles {
         if (session.playerTracker.launch(session.currentWorld, session.player, potion, session.locationEpoch(), yaw, pitch,
                 () -> session.player.commitInventory(before, mode, next, before.equipment()))) {
             lastThrowNanos = now;
+            if (id == ItemRegistry.ENDER_PEARL_ID) {
+                pearlTicks = PEARL_COOLDOWN.ticks();
+                session.sendPacket(PEARL_COOLDOWN, true);
+            }
             if (session.events() != null) session.events().call(new PlayerThrowEvent(session.player, id, true));
             session.publishPlayerState();
         }

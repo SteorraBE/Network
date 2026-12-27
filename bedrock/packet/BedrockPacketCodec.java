@@ -65,6 +65,17 @@ public final class BedrockPacketCodec {
                 requireFullyRead(payload, "BlockPickRequest");
                 yield pick;
             }
+            case BedrockProtocol.PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET -> {
+                var visibility = new BedrockInventory.ArmorVisibility(readFlag(payload));
+                requireFullyRead(payload, "PlayerToggleArmorVisibilityRequest");
+                yield visibility;
+            }
+            case BedrockProtocol.SET_PLAYER_FURNACE_OPTIONS_PACKET -> {
+                var options = new BedrockInventory.FurnaceOptions(payload.readUnsignedByte(),
+                        BedrockBinary.readVarInt(payload), readFlag(payload), BedrockBinary.readVarInt(payload));
+                requireFullyRead(payload, "SetPlayerFurnaceOptions");
+                yield options;
+            }
             case BedrockProtocol.SET_PLAYER_INVENTORY_OPTIONS_PACKET -> {
                 var options = new BedrockInventory.ScreenOptions(BedrockBinary.readVarInt(payload),
                         BedrockBinary.readVarInt(payload), readFlag(payload), BedrockBinary.readVarInt(payload),
@@ -179,6 +190,20 @@ public final class BedrockPacketCodec {
         if (packet instanceof BedrockInventory.ArmorEquipment armor) return BedrockInventoryCodec.armor(armor);
         if (packet instanceof BedrockInventory.FurnaceProperty property) return BedrockInventoryCodec.furnaceProperty(property);
         if (packet instanceof BedrockInventory.UiItem item) return BedrockInventoryCodec.uiItem(item);
+        if (packet instanceof BedrockInventory.FurnaceOptions options) {
+            ByteBuf output = Unpooled.buffer(4);
+            output.writeByte(options.type());
+            BedrockBinary.writeVarInt(output, options.tab());
+            output.writeBoolean(options.filtering());
+            BedrockBinary.writeVarInt(output, options.layout());
+            return output;
+        }
+        if (packet instanceof BedrockInventory.ItemCooldown cooldown) {
+            ByteBuf output = Unpooled.buffer();
+            BedrockBinary.writeString(output, cooldown.category());
+            BedrockBinary.writeVarInt(output, cooldown.ticks());
+            return output;
+        }
         if (packet instanceof BedrockInventory.ScreenOptions options) return BedrockInventoryCodec.screenOptions(options);
         if (packet instanceof BedrockInventory.Abilities abilities) return BedrockInventoryCodec.abilities(abilities);
         if (packet instanceof UpdatePlayerGameTypePacket mode) {
@@ -1017,9 +1042,11 @@ public final class BedrockPacketCodec {
     }
 
     private static void writePlayerMetadata(ByteBuf output, PlayerActorDataPacket packet) {
-        BedrockBinary.writeUnsignedVarInt(output, 5);
+        BedrockBinary.writeUnsignedVarInt(output, 6);
         writeActorDataHeader(output, 0, 7);
         BedrockBinary.writeVarLong(output, packet.flags());
+        writeActorDataHeader(output, 139, 7);
+        BedrockBinary.writeVarLong(output, packet.hideArmor() ? 1L << (132 - 128) : 0L);
         writeActorDataHeader(output, 7, 1);
         output.writeShortLE(packet.air());
         writeActorDataHeader(output, 42, 1);
