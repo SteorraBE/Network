@@ -326,7 +326,7 @@ final class BedrockInventoryCodec {
         BedrockBinary.writeUnsignedVarLong(output, packet.id());
         writeStack(output, packet.item());
         output.writeFloatLE(packet.x()).writeFloatLE(packet.y()).writeFloatLE(packet.z());
-        output.writeFloatLE(0).writeFloatLE(0).writeFloatLE(0);
+        output.writeFloatLE(packet.velocityX()).writeFloatLE(packet.velocityY()).writeFloatLE(packet.velocityZ());
         BedrockBinary.writeUnsignedVarInt(output, 0);
         return output.writeBoolean(false);
     }

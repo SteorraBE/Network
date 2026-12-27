@@ -279,6 +279,7 @@ final class SessionInventory {
                     && (containerKind == ContainerKind.ENDER_CHEST
                         ? session.player.commitEnderChest(snapshot, mode, next.inventory(), next.owned(), window, next.window())
                         : session.player.commitInventory(snapshot, mode, next.inventory(), next.owned()))) {
+                for (var drop : next.drops()) session.storage.toss(drop, session.player);
                 boolean windowChanged = !window.equals(next.window());
                 if (windowChanged && custom != null) {
                     custom.replace(next.window());
@@ -300,12 +301,6 @@ final class SessionInventory {
                 }
                 confirmInventoryChanges(current, next);
                 if (gridWidth != 0 && (next.crafted() != null || !owned.equals(next.owned()))) sendCraftingGrid();
-                double angle = Math.toRadians(session.player.yaw());
-                for (var drop : next.drops()) {
-                    session.storage.drop(drop, session.player.x() - (float) Math.sin(angle) * 1.35F,
-                            session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.15F,
-                            session.player.z() + (float) Math.cos(angle) * 1.35F);
-                }
                 session.publishPlayerState();
                 return;
             }

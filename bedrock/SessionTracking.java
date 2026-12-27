@@ -87,10 +87,11 @@ final class SessionTracking {
             var previous = visibleDrops.get(drop.id());
             if (previous == null || !previous.stack().equals(drop.stack())) {
                 session.sendPacket(new BedrockInventory.AddItem(drop.id(), BedrockBuilding.stack(session.currentWorld, drop.stack(),
-                        session.blockRuntimeIds), drop.x(), drop.y(), drop.z()), true);
+                        session.blockRuntimeIds), drop.x(), drop.y(), drop.z(),
+                        drop.velocityX(), drop.velocityY(), drop.velocityZ()), true);
             } else if (!drop.equals(previous)) {
                 session.sendPacket(new MoveActorAbsolutePacket(drop.id(), drop.x(), drop.y(), drop.z(), 0,
-                        drop.velocityY() == 0), true);
+                        !drop.moving()), true);
             }
         }
         visibleDrops.clear();

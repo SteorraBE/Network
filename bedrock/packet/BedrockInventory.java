@@ -114,7 +114,12 @@ public final class BedrockInventory {
         @Override public int packetId() { return 0x38; }
     }
 
-    public record AddItem(long id, ItemStack item, float x, float y, float z) implements BedrockPacket {
+    public record AddItem(long id, ItemStack item, float x, float y, float z,
+                          float velocityX, float velocityY, float velocityZ) implements BedrockPacket {
+        public AddItem(long id, ItemStack item, float x, float y, float z) {
+            this(id, item, x, y, z, 0, 0, 0);
+        }
+
         @Override public int packetId() { return 0x0f; }
     }
 
