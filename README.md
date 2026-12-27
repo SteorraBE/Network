@@ -13,6 +13,23 @@ Java 21 networking sources for the Steorra Bedrock server. This repository conta
 | `bedrock/registry/` and `bedrock/world/` | Runtime block IDs and world encoding |
 | `NetworkPolicy.java` | Connection and packet limits |
 
+## Bedrock sessions
+
+[BedrockSession](bedrock/BedrockSession.java) owns login, packet dispatch, world transfers and connection lifecycle. Each connection has its own gameplay handlers in `bedrock/`. Keep mutable gameplay state on the handler that uses it. Schedule work from other threads through the session transport.
+
+| Handler | Responsibility |
+| --- | --- |
+| SessionChunks | Chunk streaming, time, weather and block updates |
+| SessionTracking | Nearby players, mobs, drops and projectiles |
+| SessionMovement | Input, movement corrections and teleport acknowledgements |
+| SessionBuilding | Block interaction, placement and item use |
+| SessionInventory | Hotbar, crafting, transactions and containers |
+| SessionForms | Plugin screens, sign edits and workstations |
+| SessionCombat | Attacks, damage, knockback and death |
+| SessionProjectiles | Fishing, bows, throws and splash potions |
+| SessionHazards | Portals, fire, drowning and contact damage |
+| SessionSurvival | Food, hunger, status effects and vitals |
+
 ## Building
 
 Steorra compiles this package together with its server API, gameplay code and Bedrock resources. The server pins a revision of this repository as a Git submodule at `steorra/src/main/java/com/jaiden/steorra/core/network`.

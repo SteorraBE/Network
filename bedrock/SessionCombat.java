@@ -1,0 +1,407 @@
+package com.jaiden.steorra.core.network.bedrock;
+
+import com.jaiden.steorra.api.event.PlayerDamageEvent;
+import com.jaiden.steorra.api.event.PlayerDeathEvent;
+import com.jaiden.steorra.api.event.PlayerPvPDamageEvent;
+import com.jaiden.steorra.api.event.PlayerPvPHitEvent;
+import com.jaiden.steorra.api.item.EnchantmentRegistry.DamageKind;
+import com.jaiden.steorra.api.item.EnchantmentRegistry;
+import com.jaiden.steorra.api.world.World;
+import com.jaiden.steorra.core.Server;
+import com.jaiden.steorra.core.gameplay.CombatSettings;
+import com.jaiden.steorra.core.gameplay.MobManager;
+import com.jaiden.steorra.core.gameplay.MobSpecies;
+import com.jaiden.steorra.core.gameplay.SplashPotion;
+import com.jaiden.steorra.core.network.bedrock.BedrockPlayerMovement.Posture;
+import com.jaiden.steorra.core.network.bedrock.packet.ActorEventPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
+import com.jaiden.steorra.core.network.bedrock.packet.DeathInfoPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.MobEffectPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerAuthInputPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.SetActorMotionPacket;
+import com.jaiden.steorra.core.player.ItemRegistry;
+import com.jaiden.steorra.core.player.PlayerCollision.HeatContact;
+import com.jaiden.steorra.core.player.PlayerCollision;
+import com.jaiden.steorra.core.player.SteorraPlayer;
+import com.jaiden.steorra.core.player.SurvivalSlots;
+
+import java.util.concurrent.TimeUnit;
+
+final class SessionCombat {
+    private final BedrockSession session;
+
+    private static final long MOB_FEED_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
+    final BedrockFallTracker fallTracker = new BedrockFallTracker();
+    private final java.util.Random combatRandom = new java.util.Random();
+    private long lastMeleeAttemptNanos;
+    private long lastMobFeedNanos;
+    private long lastHostileHitNanos;
+    private long lastMeleeHitNanos;
+    private long lastArrowHitNanos;
+    long descendingSince;
+    boolean sprintReset;
+
+    SessionCombat(BedrockSession session) {
+        this.session = session;
+    }
+
+    boolean handleFall(float previousY, boolean grounded, PlayerAuthInputPacket input) {
+        double feet = session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET;
+        if (!session.currentWorld.rules().fallDamage() || !session.player.takesSurvivalDamage() || session.movement.posture == Posture.SWIMMING
+                || (fallTracker.tracking() || !grounded || previousY > session.player.y())
+                && PlayerCollision.inWater(session.currentWorld, session.player.x(), feet + 0.01, session.player.z())) {
+            fallTracker.reset();
+            return false;
+        }
+        int damage = fallTracker.accept(previousY, session.player.y(), grounded);
+        if (damage == 0) return false;
+        int below = (int) Math.floor(feet - 0.05);
+        if (below >= session.currentWorld.settings().minY() && below <= session.currentWorld.settings().maxY()
+                && session.currentWorld.blockState((int) Math.floor(session.player.x()), below, (int) Math.floor(session.player.z()))
+                .identifier().equals("minecraft:hay_block")) damage = (damage + 4) / 5;
+        return damagePlayer(damage, " hit the ground too hard.", input.inputTick(), DamageKind.FALL, null);
+    }
+
+    void handleMobFeed(BedrockInventory.ActorUse use) {
+        if (!MobSpecies.isFeedItem(use.itemId())
+                || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
+                || !session.buildingReady() || session.playerTracker == null || !session.canUseInventory() || session.inventory.openContainer != null
+                || session.inventory.playerInventoryOpen || !session.tracking.mobView.sees(use.targetRuntimeId())) return;
+        long now = System.nanoTime();
+        if (lastMobFeedNanos != 0 && now - lastMobFeedNanos < MOB_FEED_INTERVAL) return;
+        if (session.playerTracker.feedMob(session.playerSnapshot(), use.targetRuntimeId(), use.itemId(),
+                () -> session.player.useHeldItem(use.slot(), use.itemId()))) {
+            lastMobFeedNanos = now;
+            session.survival.setEating(null);
+            session.sendPacket(new BedrockInventory.HotbarItem(use.slot(),
+                    BedrockBuilding.stack(session.player, use.slot(), session.blockRuntimeIds)), true);
+            session.publishPlayerState();
+        }
+    }
+
+    void handleMeleeAttack(BedrockInventory.Attack attack) {
+        if (!session.buildingReady() || session.movement.awaitingTeleport || session.playerTracker == null || !session.player.takesSurvivalDamage()
+                || session.inventory.hasOpenWindow() || attack.hand() != BedrockInventory.ItemUse.MAIN_HAND
+                || attack.slot() != session.player.selectedSlot() || attack.targetRuntimeId() == session.player.entityRuntimeId()) return;
+        boolean mob = session.tracking.mobView.sees(attack.targetRuntimeId());
+        if (!mob && !(pvpEnabled() && session.tracking.playerView.sees(attack.targetRuntimeId()))) return;
+        long now = System.nanoTime();
+        if (lastMeleeAttemptNanos != 0 && now - lastMeleeAttemptNanos < CombatSettings.current().swingNanos()) return;
+        lastMeleeAttemptNanos = now;
+        session.survival.setEating(null);
+        if (mob) {
+            var attacker = session.playerSnapshot();
+            var hit = session.playerTracker.attackMob(attacker, attack.targetRuntimeId(), now, session.storage,
+                    session.player.heldItem());
+            if (hit.isPresent()) {
+                onMeleeHit(attacker.equipment());
+            }
+        }
+        else session.playerTracker.attack(session, session.currentWorld, attack.targetRuntimeId());
+    }
+
+    void onMeleeHit(BedrockInventory.Equipment used) {
+        if (!session.buildingReady() || !session.player.takesSurvivalDamage() || !session.player.alive()) return;
+        session.survival.exertAndSync(0.1F);
+        if (session.movement.sprinting()) {
+            sprintReset = true;
+            session.movement.updatePlayerActorData(false, BedrockPlayerMovement.breathing(session.player, session.movement.posture));
+            session.publishPlayerState();
+        }
+        if (session.player.selectedSlot() != used.hotbarSlot()) return;
+        var old = session.player.survivalInventory().slots().get(used.hotbarSlot());
+        if (old.count() == 0 || !BedrockBuilding.stack(session.currentWorld, old, session.blockRuntimeIds).equals(used.item())) return;
+        session.player.wearSelectedTool(true);
+        if (!old.equals(session.player.survivalInventory().slots().get(used.hotbarSlot()))) {
+            session.sendPacket(new BedrockInventory.HotbarItem(used.hotbarSlot(),
+                    BedrockBuilding.stack(session.player, used.hotbarSlot(), session.blockRuntimeIds)), true);
+            session.publishPlayerState();
+        }
+    }
+
+    void receiveMelee(BedrockSession source, World world) {
+        if (session.playerTracker == null || !source.buildingReady() || source.movement.awaitingTeleport || source.currentWorld != world) return;
+        long sent = System.nanoTime();
+        long sourceEpoch = source.locationEpoch();
+        long victimEpoch = session.locationEpoch();
+        var attacker = source.playerSnapshot();
+        var target = session.playerTracker.snapshotOf(session);
+        if (target == null || !BedrockMelee.canHit(attacker, target)) return;
+        var attackingPlayer = source.player;
+        var weapon = attackingPlayer.heldItem();
+        session.transport.execute(() -> {
+            if (session.transport.isClosed() || !session.buildingReady() || session.currentWorld != world || !pvpEnabled()) return;
+            long now = System.nanoTime();
+            var settings = CombatSettings.current();
+            if (!settings.timely(sent, now) || sourceEpoch != source.locationEpoch() || victimEpoch != session.locationEpoch()
+                    || attackingPlayer.closed() || !attackingPlayer.alive() || !attackingPlayer.takesSurvivalDamage()
+                    || attackingPlayer.world() != world || source.transport.isClosed()) return;
+            if (lastMeleeHitNanos != 0 && now - lastMeleeHitNanos < settings.hurtNanos()) return;
+            var current = session.playerTracker.snapshotOf(source);
+            var victim = session.playerSnapshot();
+            if (!BedrockMelee.canHit(current, victim)) return;
+            if (attackingPlayer.selectedSlot() != attacker.equipment().hotbarSlot()
+                    || !weapon.equals(attackingPlayer.heldItem())) return;
+            int damage = ItemRegistry.meleeDamage(attacker.equipment().item().itemId());
+            damage = BedrockMelee.baseDamage(attacker, damage, sent);
+            if (weapon.count() > 0)
+                damage = EnchantmentRegistry.global().attackDamage(weapon, "minecraft:player", damage);
+            damage = allowedPvPDamage(attackingPlayer, settings.pvpDamage(damage, false), false);
+            if (damage == 0) return;
+            String cause = " was slain by " + attacker.entry().username() + ".";
+            damage = allowedDamage(damage, cause);
+            if (damage == 0 || !settings.timely(sent, System.nanoTime())
+                    || sourceEpoch != source.locationEpoch() || victimEpoch != session.locationEpoch()
+                    || !session.buildingReady() || session.movement.awaitingTeleport || source.transport.isClosed()
+                    || attackingPlayer.closed() || attackingPlayer.selectedSlot() != attacker.equipment().hotbarSlot()
+                    || !weapon.equals(attackingPlayer.heldItem())
+                    || !BedrockMelee.canHit(session.playerTracker.snapshotOf(source), session.playerSnapshot())) return;
+            long tick = session.player.inputTick();
+            long before = session.player.damageSequence();
+            boolean killed = damagePlayer(damage, cause, tick, DamageKind.MELEE, attackingPlayer);
+            if (killed || session.player != null && session.player.damageSequence() != before) {
+                lastMeleeHitNanos = now;
+                source.transport.execute(() -> {
+                    if (source.locationEpoch() == sourceEpoch && source.player == attackingPlayer)
+                        source.combat.onMeleeHit(attacker.equipment());
+                });
+                if (killed) return;
+                session.survival.setEating(null);
+                igniteOnHit(80 * Math.clamp(EnchantmentRegistry.level(weapon, "fire_aspect"), 0, 2));
+                double push = CombatSettings.current().meleePush(attacker.metadata().sprinting(),
+                        EnchantmentRegistry.level(weapon, "knockback"));
+                knockback(session.player.x() - current.position().x(), session.player.z() - current.position().z(), push, tick);
+            }
+        });
+    }
+
+    private void igniteOnHit(int duration) {
+        if (duration <= 0 || session.survival.effects.containsKey(SplashPotion.FIRE_RESISTANCE)
+                || PlayerCollision.heatContact(session.currentWorld, session.player.x(), session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET,
+                session.player.z(), session.movement.posture.height()) == HeatContact.WATER) return;
+        if (session.hazards.burnTicks == 0) session.hazards.heatCooldown = SessionHazards.BURN_DAMAGE_INTERVAL;
+        session.hazards.burnTicks = Math.max(session.hazards.burnTicks, session.hazards.protectedBurnDuration(duration));
+        if (session.movement.updatePlayerActorData(session.movement.sprinting(),
+                BedrockPlayerMovement.breathing(session.player, session.movement.posture))) session.publishPlayerState();
+    }
+
+    private void knockback(float dx, float dz, double push, long tick) {
+        var settings = CombatSettings.current();
+        double length = Math.hypot(dx, dz);
+        double scale = length > 0 ? push / length : 0;
+        float lift = session.player.onGround() ? settings.groundLift() : settings.airLift();
+        if (lift == 0 && scale == 0) return;
+        session.sendPacket(new SetActorMotionPacket(session.player.entityRuntimeId(), (float) (dx * scale), lift,
+                (float) (dz * scale), tick), true);
+    }
+
+    void receiveMobStrike(long runtimeId) {
+        session.transport.execute(() -> {
+            if (session.transport.isClosed() || !session.buildingReady() || !session.player.takesSurvivalDamage()
+                    || !session.tracking.mobView.sees(runtimeId)) return;
+            long now = System.nanoTime();
+            if (lastHostileHitNanos != 0 && now - lastHostileHitNanos < CombatSettings.current().hurtNanos()) return;
+            var target = session.playerSnapshot().hostileTarget();
+            var attacker = session.playerTracker.mobs().stream().filter(mob -> mob.runtimeId() == runtimeId
+                    && MobManager.canStrike(mob, target)).findFirst().orElse(null);
+            if (attacker == null) return;
+            boolean dragon = attacker.species() == MobSpecies.ENDER_DRAGON;
+            String cause = dragon ? " was slain by the Ender Dragon." : " was slain by a zombie.";
+            int damage = allowedDamage(dragon ? 8 : 3, cause);
+            if (damage == 0) return;
+            long before = session.player.damageSequence();
+            if (damagePlayer(damage, cause, session.player.inputTick(), DamageKind.MELEE, null, runtimeId)) return;
+            if (session.player != null && session.player.damageSequence() != before) {
+                lastHostileHitNanos = now;
+                session.survival.setEating(null);
+            }
+        });
+    }
+
+    void receiveExplosion(World world, float x, float y, float z, float power) {
+        session.transport.execute(() -> {
+            if (session.transport.isClosed() || !session.buildingReady() || session.currentWorld != world
+                    || !session.player.takesSurvivalDamage() || !session.player.alive()) return;
+            double dx = session.player.x() - x;
+            double dy = session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.9 - y;
+            double dz = session.player.z() - z;
+            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (distance >= power * 2 || !PlayerCollision.unobstructed(world, x, y, z,
+                    session.player.x(), session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.9, session.player.z())) return;
+            int damage = Math.max(1, (int) Math.ceil((1 - distance / (power * 2)) * power * 5));
+            if (damagePlayer(damage, " was blown up.", session.player.inputTick(), DamageKind.EXPLOSION, null)) return;
+            double scale = distance > 0 ? (1 - distance / (power * 2)) / distance : 0;
+            session.sendPacket(new SetActorMotionPacket(session.player.entityRuntimeId(), (float) (dx * scale),
+                    (float) Math.max(0.2, dy * scale), (float) (dz * scale), session.player.inputTick()), true);
+        });
+    }
+
+    void receiveProjectileHit(World world, long shooterId, int damage) {
+        receiveProjectileHit(world, shooterId, damage, 0, 0, 0, false);
+    }
+
+    void receiveProjectileHit(World world, long shooterId, int damage, float vx, float vz, int punch, boolean flame) {
+        long sent = System.nanoTime();
+        long victimEpoch = session.locationEpoch();
+        session.transport.execute(() -> {
+            if (session.transport.isClosed() || !session.buildingReady() || session.currentWorld != world || !session.player.alive()
+                    || session.player.entityRuntimeId() == shooterId || !pvpEnabled()) return;
+            var source = session.playerTracker == null ? null : session.playerTracker.shooter(world, shooterId);
+            var shooter = source == null ? null : source.player;
+            if (shooter == null || !shooter.alive() || shooter.closed() || !session.player.takesSurvivalDamage()) return;
+            long now = System.nanoTime();
+            var settings = CombatSettings.current();
+            if (!settings.timely(sent, now) || victimEpoch != session.locationEpoch()) return;
+            if (lastArrowHitNanos != 0 && now - lastArrowHitNanos < settings.arrowHurtNanos()) return;
+            int allowed = allowedPvPDamage(shooter, settings.pvpDamage(damage, true), true);
+            if (allowed <= 0) return;
+            long before = session.player.damageSequence();
+            if (damagePlayer(allowed, " was shot.", session.player.inputTick(), DamageKind.PROJECTILE, shooter)) return;
+            if (session.player == null || session.player.damageSequence() == before) return;
+            lastArrowHitNanos = now;
+            session.survival.setEating(null);
+            if (flame) igniteOnHit(100);
+            double push = settings.arrowPush() + settings.enchantBonus() * Math.clamp(punch, 0, 2);
+            if (push > 0) knockback(vx, vz, push, session.player.inputTick());
+        });
+    }
+
+    private int allowedPvPDamage(SteorraPlayer attacker, int damage, boolean projectile) {
+        if (session.events() == null || damage <= 0) return damage;
+        var event = new PlayerPvPDamageEvent(attacker, session.player, session.currentWorld, damage, projectile);
+        session.events().call(event);
+        return event.isCancelled() ? 0 : event.damage();
+    }
+
+    static boolean pvpEnabled() {
+        Server server = Server.getInstance();
+        return server == null || server.isPvpEnabled();
+    }
+
+    private int triggeredThorns(SurvivalSlots equipped) {
+        int selected = -1;
+        int count = 0;
+        for (int slot = 0; slot < equipped.armor().size(); slot++) {
+            int level = Math.clamp(EnchantmentRegistry.level(equipped.armor().get(slot), "thorns"), 0, 3);
+            if (level > 0 && combatRandom.nextFloat() < 0.15F * level && combatRandom.nextInt(++count) == 0)
+                selected = slot;
+        }
+        return selected;
+    }
+
+    void receiveThorns(SteorraPlayer expected, SteorraPlayer defender, World world, int amount) {
+        session.transport.execute(() -> {
+            if (session.transport.isClosed() || !session.buildingReady() || session.player != expected || session.currentWorld != world
+                    || !session.player.alive() || !session.player.takesSurvivalDamage() || !pvpEnabled()
+                    || defender.closed() || defender.world() != world) return;
+            int allowed = allowedPvPDamage(defender, amount, false);
+            damagePlayer(allowed, " was killed by thorns.", session.player.inputTick(), DamageKind.THORNS, defender);
+        });
+    }
+
+    boolean damagePlayer(int amount, String cause, long tick) {
+        return damagePlayer(amount, cause, tick, DamageKind.OTHER, null);
+    }
+
+    private int allowedDamage(int amount, String cause) {
+        if (amount <= 0 || session.events() == null) return amount;
+        var damage = new PlayerDamageEvent(session.player, amount, cause);
+        session.events().call(damage);
+        return damage.isCancelled() ? 0 : damage.damage();
+    }
+
+    boolean damagePlayer(int amount, String cause, long tick, DamageKind kind, SteorraPlayer attacker) {
+        return damagePlayer(amount, cause, tick, kind, attacker, 0);
+    }
+
+    boolean damagePlayer(int amount, String cause, long tick, DamageKind kind, SteorraPlayer attacker, long mobId) {
+        final var victim = session.player;
+        if (amount <= 0 || victim == null || !victim.alive() || !victim.takesSurvivalDamage()) return false;
+
+        if (kind != DamageKind.MELEE) amount = allowedDamage(amount, cause);
+        if (amount <= 0) return false;
+        var equipped = victim.survivalSlots();
+        int protection = kind.usesArmor() ? equipped.protection() : 0;
+        int reduced = Math.max(1, (int) ((long) amount * (25 - protection) / 25));
+        int damage = EnchantmentRegistry.global().damageTaken(equipped.armor(), cause, reduced, kind);
+        if (damage <= 0) return false;
+        int thorns = (attacker != null || mobId != 0) && (kind == DamageKind.MELEE || kind == DamageKind.PROJECTILE)
+                ? triggeredThorns(equipped) : -1;
+        var worn = protection == 0 ? equipped : equipped.wearArmor(Math.max(1, amount / 4), thorns);
+        synchronized (victim) {
+            if (victim != session.player) return false;
+            if (kind == DamageKind.POISON) damage = Math.min(damage, victim.health() - 1);
+            if (victim.survivalSlots() != equipped || !victim.damage(damage)) return false;
+            if (worn != equipped) victim.setSurvivalSlots(worn);
+        }
+        if (worn != equipped) {
+            session.inventory.sendArmorInventory();
+            session.sendPacket(session.inventory.armorEquipment(), true);
+            session.publishPlayerState();
+        }
+        session.player.exert(0.1F);
+        if (attacker != null && session.events() != null)
+            session.events().call(new PlayerPvPHitEvent(attacker, session.player, kind == DamageKind.PROJECTILE || kind == DamageKind.MAGIC));
+        if (thorns >= 0 && session.playerTracker != null) {
+            int reflected = 1 + combatRandom.nextInt(4);
+            if (mobId != 0) {
+                session.playerTracker.reflectThorns(session.playerSnapshot(), mobId, reflected, session.storage);
+            } else {
+                var target = session.playerTracker.shooter(session.currentWorld, attacker.entityRuntimeId());
+                if (target != null) target.combat.receiveThorns(attacker, session.player, session.currentWorld, reflected);
+            }
+        }
+        boolean dead = !session.player.alive();
+        session.survival.sendVitals(tick, false);
+        var event = new ActorEventPacket(session.player.entityRuntimeId(),
+                dead ? ActorEventPacket.Type.DEATH : ActorEventPacket.Type.HURT);
+        session.sendPacket(event, true);
+        if (session.playerTracker != null) session.playerTracker.relayVitalEvent(session.currentWorld, session, event);
+        if (dead) {
+            if (session.playerTracker != null) session.playerTracker.clearHook(session);
+            session.advanceLocationEpoch();
+            for (var effect : session.survival.effects.values()) {
+                var potion = effect.visible();
+                session.sendPacket(new MobEffectPacket(session.player.entityRuntimeId(), MobEffectPacket.REMOVE, potion.effect,
+                        potion.amplifier, 0, tick), true);
+            }
+            session.survival.effects.clear();
+            var server = Server.getInstance();
+            var death = new PlayerDeathEvent(session.player, cause, server == null || server.isKeepInventoryEnabled());
+            if (session.events() != null) session.events().call(death);
+            if (death.shouldDropInventory()) dropDeathLoot();
+            session.hazards.clearFire();
+            session.survival.setEating(null);
+            session.projectiles.setDrawingBow(null);
+            session.movement.updatePlayerActorData(false, BedrockPlayerMovement.breathing(session.player, session.movement.posture));
+            session.inventory.closeActiveInventory();
+            session.building.blockBreakProcessor.reset(session.currentWorld);
+            fallTracker.reset();
+            session.movement.awaitingTeleport = false;
+            if (death.disconnectMessage() != null) {
+                session.disconnect(death.disconnectMessage());
+                return true;
+            }
+            session.beginRespawn();
+            session.sendPacket(new DeathInfoPacket(session.player.username() + cause), true);
+            session.publishPlayerState();
+        }
+        return dead;
+    }
+
+    void dropDeathLoot() {
+        if (session.storage == null || !session.storage.dropDeathLoot(session.player, session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET)) return;
+        var server = Server.getInstance();
+        if (server != null && server.getPlayerManager() != null) server.getPlayerManager().savePlayer(session.player);
+    }
+
+    void resetAttackState() {
+        descendingSince = 0;
+        sprintReset = false;
+    }
+
+    void resetAfterRespawn() {
+        lastMeleeHitNanos = lastArrowHitNanos = lastHostileHitNanos = System.nanoTime();
+        lastMeleeAttemptNanos = 0;
+    }
+}
