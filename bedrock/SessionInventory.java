@@ -209,8 +209,17 @@ final class SessionInventory {
         else sendBuildingInventory(true);
     }
 
+    private List<BedrockInventory.ItemStack> catalogue = List.of();
+
+    void sendCreativeCatalogue() {
+        catalogue = List.copyOf(BedrockItems.catalogue(session.currentWorld, session.blockRuntimeIds));
+        session.sendPacket(new BedrockInventory.CreativeContent(catalogue), true);
+    }
+
+    List<BedrockInventory.ItemStack> catalogue() { return catalogue; }
+
     void sendInventoryBootstrap() {
-        session.sendPacket(new BedrockInventory.CreativeContent(BedrockItems.catalogue(session.player.world(), session.blockRuntimeIds)), true);
+        sendCreativeCatalogue();
         sendBuildingInventory(false);
         sendArmorInventory();
         var uiSlots = new ArrayList<>(java.util.Collections.nCopies(54, BedrockInventory.ItemStack.EMPTY));

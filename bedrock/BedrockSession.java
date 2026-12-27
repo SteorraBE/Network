@@ -983,7 +983,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             sendCurrentGameMode();
             if (player.takesSurvivalDamage()) survival.sendVitals(player.inputTick(), true);
             if (mode == 1) {
-                sendPacket(new BedrockInventory.CreativeContent(BedrockItems.catalogue(currentWorld, blockRuntimeIds)), true);
+                inventory.sendCreativeCatalogue();
             }
             inventory.sendBuildingInventory(true);
             inventory.sendArmorInventory();

@@ -25,7 +25,9 @@ public final class StackPackets {
         }
     }
 
-    public record Action(int type, int amount, Slot from, Slot to) {}
+    public record Action(int type, int amount, Slot from, Slot to, int recipeId) {
+        public Action(int type, int amount, Slot from, Slot to) { this(type, amount, from, to, 0); }
+    }
     public record Request(int id, List<Action> actions) {
         public Request { actions = List.copyOf(actions); }
         void write(ByteBuf out) {
@@ -33,11 +35,26 @@ public final class StackPackets {
             BedrockBinary.writeUnsignedVarInt(out, actions.size());
             for (var action : actions) {
                 BedrockBinary.writeUnsignedVarInt(out, action.type());
-                out.writeByte(action.type());
-                if (action.type() != 2) out.writeByte(action.amount());
-                action.from().write(out);
-                if (action.type() == 3) out.writeBoolean(false);
-                else action.to().write(out);
+                out.writeByte(tag(action.type()));
+                switch (action.type()) {
+                    case 0, 1, 2, 3, 4, 5 -> {
+                        if (action.type() != 2) out.writeByte(action.amount());
+                        action.from().write(out);
+                        if (action.type() == 3) out.writeBoolean(false);
+                        else if (action.type() < 3) action.to().write(out);
+                    }
+                    case 6 -> out.writeByte(action.amount());
+                    case 10, 11, 12 -> {
+                        BedrockBinary.writeUnsignedVarInt(out, action.recipeId());
+                        out.writeByte(action.amount());
+                        if (action.type() == 11) out.writeByte(0);
+                    }
+                    case 13 -> {
+                        BedrockBinary.writeUnsignedVarInt(out, action.recipeId());
+                        out.writeIntLE(-1);
+                    }
+                    default -> throw new IllegalArgumentException("Unsupported stack action");
+                }
             }
             out.writeByte(0).writeIntLE(-1);
         }
@@ -78,44 +95,88 @@ public final class StackPackets {
         return new Requests(entries);
     }
 
+    private static int tag(int type) { return type < 7 ? type : type + 2; }
+
+    private static void ingredients(ByteBuf in, int id) {
+        int size = count(in, 64);
+        for (int i = 0; i < size; i++) {
+            int kind = BedrockBinary.readUnsignedVarInt(in);
+            in.readUnsignedByte();
+            switch (kind) {
+                case 0 -> { }
+                case 1 -> {
+                    BedrockBinary.readString(in, 256);
+                    BedrockBinary.readVarInt(in);
+                }
+                case 2 -> {
+                    BedrockBinary.readString(in, 1024);
+                    in.skipBytes(2);
+                }
+                case 3 -> BedrockBinary.readString(in, 256);
+                default -> throw new UnsupportedAction(id);
+            }
+            in.skipBytes(2);
+        }
+    }
+
+    private static void results(ByteBuf in) {
+        int size = count(in, 16);
+        for (int i = 0; i < size; i++) {
+            int kind = BedrockBinary.readUnsignedVarInt(in);
+            in.readUnsignedByte();
+            if (kind != 0) {
+                BedrockBinary.readString(in, 256);
+                BedrockBinary.readVarInt(in);
+            }
+            in.skipBytes(2);
+            BedrockBinary.readUnsignedVarInt(in);
+            in.skipBytes(count(in, 65536));
+        }
+    }
+
     static Request readOne(ByteBuf in) {
         int id = BedrockBinary.readVarInt(in);
-        int n = count(in, 32);
+        int n = count(in, 100);
         var actions = new ArrayList<Action>(n);
         boolean supported = true;
         for (int i = 0; i < n; i++) {
             int type = BedrockBinary.readUnsignedVarInt(in);
-            int tag = in.readUnsignedByte();
-            if (type > 3 || tag != type) supported = false;
+            if (in.readUnsignedByte() != tag(type)) supported = false;
             switch (type) {
                 case 0, 1, 2 -> actions.add(new Action(type, type == 2 ? 0 : in.readUnsignedByte(),
                         Slot.read(in), Slot.read(in)));
-                case 3 -> {
+                case 3, 4, 5 -> {
                     actions.add(new Action(type, in.readUnsignedByte(), Slot.read(in), null));
-                    BedrockPacketCodec.readFlag(in);
+                    if (type == 3) BedrockPacketCodec.readFlag(in);
                 }
-                case 4, 5 -> {
-                    in.readUnsignedByte();
-                    Slot.read(in);
-                }
-                case 6 -> in.readUnsignedByte();
-                case 7, 16 -> { }
+                case 6 -> actions.add(new Action(type, in.readUnsignedByte(), null, null));
+                case 7, 17 -> supported = false;
                 case 8, 9 -> {
+                    supported = false;
                     BedrockBinary.readVarInt(in);
                     BedrockBinary.readVarInt(in);
                     if (type == 9) in.skipBytes(4);
                 }
-                case 10, 12, 13 -> {
-                    BedrockBinary.readUnsignedVarInt(in);
-                    in.skipBytes(type == 13 ? 4 : 1);
+                case 10, 11, 12, 13 -> {
+                    int recipe = BedrockBinary.readUnsignedVarInt(in);
+                    int amount = type == 13 ? 1 : in.readUnsignedByte();
+                    if (type == 11) ingredients(in, id);
+                    if (type == 13 && in.readIntLE() != -1) supported = false;
+                    actions.add(new Action(type, amount, null, null, recipe));
                 }
                 case 14 -> {
+                    supported = false;
                     in.skipBytes(5);
                     BedrockBinary.readVarInt(in);
                 }
-                case 15 -> {
+                case 15, 16 -> {
+                    supported = false;
                     BedrockBinary.readString(in, 256);
                     in.skipBytes(1);
+                }
+                case 18 -> {
+                    results(in);
+                    actions.add(new Action(type, in.readUnsignedByte(), null, null));
                 }
                 default -> throw new UnsupportedAction(id);
             }

@@ -22,10 +22,13 @@ final class BedrockItems {
 
     private BedrockItems() {}
 
+    static final List<CraftingRecipe> NETWORK_RECIPES = CraftingRecipe.recipes(CraftingRecipe.Station.TABLE)
+            .stream().sorted(java.util.Comparator.comparing(CraftingRecipe::shapeless)).toList();
+
     static synchronized byte[] craftingBatch(World world, BedrockBlockRuntimeRegistry runtimeIds) {
         var batches = RECIPES.computeIfAbsent(runtimeIds, ignored -> new WeakHashMap<>());
         return batches.computeIfAbsent(world.blockStates(), ignored -> {
-            var recipes = CraftingRecipe.recipes(CraftingRecipe.Station.TABLE).stream().map(recipe ->
+            var recipes = NETWORK_RECIPES.stream().map(recipe ->
                     new BedrockInventory.Recipe("steorra:" + recipe.name().toLowerCase(Locale.ROOT),
                             recipe.shapeless() ? 0 : recipe.pattern().getFirst().length(),
                             recipe.pattern().size(), recipe.descriptors(),
