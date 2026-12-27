@@ -31,10 +31,10 @@ public final class BedrockPacketCodec {
             case BedrockProtocol.REQUEST_NETWORK_SETTINGS_PACKET -> decodeRequestNetworkSettings(payload);
             case BedrockProtocol.LOGIN_PACKET -> decodeLogin(payload);
             case BedrockProtocol.CLIENT_CACHE_STATUS_PACKET -> {
-                if (payload.readableBytes() != 1 || payload.getUnsignedByte(payload.readerIndex()) > 1) {
+                if (payload.readableBytes() != 1) {
                     throw new IllegalArgumentException("Expected a single ClientCacheStatus boolean");
                 }
-                yield new ClientCacheStatusPacket(payload.readBoolean());
+                yield new ClientCacheStatusPacket(readFlag(payload));
             }
             case BedrockProtocol.RESOURCE_PACK_CLIENT_RESPONSE_PACKET -> decodeResourcePackClientResponse(payload);
             case 0x54 -> decodeResourcePackChunkRequest(payload);
@@ -58,6 +58,47 @@ public final class BedrockPacketCodec {
             case BedrockProtocol.UPDATE_BLOCK_PACKET -> decodeUpdateBlock(payload);
             case BedrockProtocol.LEVEL_EVENT_PACKET -> decodeLevelEvent(payload);
             case BedrockProtocol.INTERACT_PACKET -> decodeInteract(payload);
+            case BedrockProtocol.BLOCK_PICK_REQUEST_PACKET -> {
+                var pos = BedrockBinary.readBlockPosition(payload);
+                var pick = new BlockPickRequestPacket(new com.jaiden.steorra.api.world.BlockPosition(pos.x(), pos.y(), pos.z()),
+                        readFlag(payload), payload.readUnsignedByte());
+                requireFullyRead(payload, "BlockPickRequest");
+                yield pick;
+            }
+            case BedrockProtocol.SET_PLAYER_INVENTORY_OPTIONS_PACKET -> {
+                var options = new BedrockInventory.ScreenOptions(BedrockBinary.readVarInt(payload),
+                        BedrockBinary.readVarInt(payload), readFlag(payload), BedrockBinary.readVarInt(payload),
+                        BedrockBinary.readVarInt(payload));
+                requireFullyRead(payload, "SetPlayerInventoryOptions");
+                yield options;
+            }
+            case BedrockProtocol.REQUEST_ABILITY_PACKET -> {
+                int ability = BedrockBinary.readVarInt(payload);
+                int type = payload.readUnsignedByte();
+                boolean enabled = readFlag(payload);
+                float value = payload.readFloatLE();
+                if (type > 2 || !Float.isFinite(value)) throw new IllegalArgumentException("Invalid ability value");
+                requireFullyRead(payload, "RequestAbility");
+                yield new RequestAbilityPacket(ability, type, enabled, value);
+            }
+            case BedrockProtocol.EMOTE_PACKET -> {
+                long actor = BedrockBinary.readUnsignedVarLong(payload);
+                String id = BedrockBinary.readString(payload, 36);
+                if (id.length() != 36) throw new IllegalArgumentException("Invalid emote UUID");
+                var emote = new EmotePacket(actor, UUID.fromString(id), BedrockBinary.readUnsignedVarInt(payload),
+                        BedrockBinary.readString(payload, 128), BedrockBinary.readString(payload, 256), payload.readUnsignedByte());
+                requireFullyRead(payload, "Emote");
+                yield emote;
+            }
+            case BedrockProtocol.EMOTE_LIST_PACKET -> {
+                long actor = BedrockBinary.readUnsignedVarLong(payload);
+                int count = BedrockBinary.readUnsignedVarInt(payload);
+                if (count < 0 || count > 6) throw new IllegalArgumentException("Invalid emote count");
+                var ids = new ArrayList<UUID>(count);
+                for (int i = 0; i < count; i++) ids.add(BedrockBinary.readUuid(payload));
+                requireFullyRead(payload, "EmoteList");
+                yield new EmoteListPacket(actor, ids);
+            }
             case BedrockProtocol.PLAYER_ACTION_PACKET -> decodePlayerAction(payload);
             case BedrockProtocol.SET_ACTOR_MOTION_PACKET -> decodeSetActorMotion(payload);
             case BedrockProtocol.SET_ACTOR_LINK_PACKET -> decodeSetActorLink(payload);
@@ -77,7 +118,29 @@ public final class BedrockPacketCodec {
         };
     }
 
+    private static boolean readFlag(ByteBuf payload) {
+        int value = payload.readUnsignedByte();
+        if (value > 1) throw new IllegalArgumentException("Invalid boolean");
+        return value == 1;
+    }
+
     public static ByteBuf encode(BedrockPacket packet) {
+        if (packet instanceof EmotePacket emote) {
+            ByteBuf out = Unpooled.buffer();
+            BedrockBinary.writeUnsignedVarLong(out, emote.runtimeId());
+            BedrockBinary.writeString(out, emote.emoteId().toString());
+            BedrockBinary.writeUnsignedVarInt(out, emote.durationTicks());
+            BedrockBinary.writeString(out, emote.xuid());
+            BedrockBinary.writeString(out, emote.platformId());
+            return out.writeByte(emote.flags());
+        }
+        if (packet instanceof EmoteListPacket list) {
+            ByteBuf out = Unpooled.buffer();
+            BedrockBinary.writeUnsignedVarLong(out, list.runtimeId());
+            BedrockBinary.writeUnsignedVarInt(out, list.emotes().size());
+            for (var id : list.emotes()) BedrockBinary.writeUuid(out, id);
+            return out;
+        }
         if (packet instanceof ResourcePackDataInfoPacket info) {
             ByteBuf out = Unpooled.buffer();
             BedrockBinary.writeString(out, info.packId());
@@ -116,7 +179,7 @@ public final class BedrockPacketCodec {
         if (packet instanceof BedrockInventory.ArmorEquipment armor) return BedrockInventoryCodec.armor(armor);
         if (packet instanceof BedrockInventory.FurnaceProperty property) return BedrockInventoryCodec.furnaceProperty(property);
         if (packet instanceof BedrockInventory.UiItem item) return BedrockInventoryCodec.uiItem(item);
-        if (packet instanceof BedrockInventory.ScreenOptions) return BedrockInventoryCodec.screenOptions();
+        if (packet instanceof BedrockInventory.ScreenOptions options) return BedrockInventoryCodec.screenOptions(options);
         if (packet instanceof BedrockInventory.Abilities abilities) return BedrockInventoryCodec.abilities(abilities);
         if (packet instanceof UpdatePlayerGameTypePacket mode) {
             ByteBuf output = Unpooled.buffer();
@@ -497,7 +560,7 @@ public final class BedrockPacketCodec {
             throw new IllegalArgumentException("Truncated Interact position-presence flag");
         }
 
-        boolean hasPosition = payload.readBoolean();
+        boolean hasPosition = readFlag(payload);
         InteractPacket.Position position = null;
         if (hasPosition) {
             if (payload.readableBytes() < 3 * Float.BYTES) {
@@ -528,7 +591,7 @@ public final class BedrockPacketCodec {
 
     private static ServerboundLoadingScreenPacket decodeServerboundLoadingScreen(ByteBuf payload) {
         int type = BedrockBinary.readVarInt(payload);
-        boolean hasLoadingScreenId = payload.readBoolean();
+        boolean hasLoadingScreenId = readFlag(payload);
         Integer loadingScreenId = hasLoadingScreenId ? payload.readIntLE() : null;
         requireFullyRead(payload, "ServerboundLoadingScreen");
         return new ServerboundLoadingScreenPacket(type, loadingScreenId);
@@ -574,13 +637,13 @@ public final class BedrockPacketCodec {
         float deltaY = payload.readFloatLE();
         float deltaZ = payload.readFloatLE();
 
-        BedrockInventory.ItemUse itemUse = payload.readBoolean() ? BedrockInventoryCodec.packedUse(payload) : null;
-        if (payload.readBoolean()) {
+        BedrockInventory.ItemUse itemUse = readFlag(payload) ? BedrockInventoryCodec.packedUse(payload) : null;
+        if (readFlag(payload)) {
             return null;
         }
 
         List<PlayerAuthInputPacket.BlockAction> blockActions = List.of();
-        if (payload.readBoolean()) {
+        if (readFlag(payload)) {
             int actionCount = BedrockBinary.readUnsignedVarInt(payload);
             if (actionCount < 0 || actionCount > MAX_PLAYER_BLOCK_ACTIONS) {
                 throw new IllegalArgumentException("Invalid PlayerAuthInput block-action count " + actionCount);
@@ -596,13 +659,13 @@ public final class BedrockPacketCodec {
         }
 
         PlayerAuthInputPacket.VehicleRotation vehicleRotation = null;
-        if (payload.readBoolean()) {
+        if (readFlag(payload)) {
             vehicleRotation = new PlayerAuthInputPacket.VehicleRotation(
                     payload.readFloatLE(), payload.readFloatLE());
         }
 
         Long predictedVehicle = null;
-        if (payload.readBoolean()) {
+        if (readFlag(payload)) {
             predictedVehicle = BedrockBinary.readVarLong(payload);
         }
 
@@ -758,10 +821,10 @@ public final class BedrockPacketCodec {
         float yHeadRotation = payload.readFloatLE();
         MovePlayerPacket.PositionMode positionMode =
                 MovePlayerPacket.PositionMode.fromWireValue(payload.readUnsignedByte());
-        boolean onGround = payload.readBoolean();
+        boolean onGround = readFlag(payload);
         long ridingRuntimeId = BedrockBinary.readUnsignedVarLong(payload);
 
-        boolean hasTeleportData = payload.readBoolean();
+        boolean hasTeleportData = readFlag(payload);
         MovePlayerPacket.TeleportData teleportData = null;
         if (hasTeleportData) {
             int cause = payload.readIntLE();
@@ -802,7 +865,7 @@ public final class BedrockPacketCodec {
         int action = payload.readUnsignedByte();
         long actorRuntimeId = BedrockBinary.readUnsignedVarLong(payload);
         float data = payload.readFloatLE();
-        String swingSource = payload.readBoolean() ? BedrockBinary.readString(payload, MAX_SWING_SOURCE_BYTES) : null;
+        String swingSource = readFlag(payload) ? BedrockBinary.readString(payload, MAX_SWING_SOURCE_BYTES) : null;
         int hand = payload.readUnsignedByte();
         requireFullyRead(payload, "Animate");
         return new AnimatePacket(action, actorRuntimeId, data, swingSource, hand);
@@ -853,8 +916,8 @@ public final class BedrockPacketCodec {
         long targetAUniqueId = BedrockBinary.readVarLong(payload);
         long targetBUniqueId = BedrockBinary.readVarLong(payload);
         int type = payload.readUnsignedByte();
-        boolean immediate = payload.readBoolean();
-        boolean passengerInitiated = payload.readBoolean();
+        boolean immediate = readFlag(payload);
+        boolean passengerInitiated = readFlag(payload);
         float vehicleAngularVelocity = payload.readFloatLE();
         requireFullyRead(payload, "SetActorLink");
         return new SetActorLinkPacket(
@@ -893,8 +956,8 @@ public final class BedrockPacketCodec {
         float x = payload.readFloatLE();
         float y = payload.readFloatLE();
         float z = payload.readFloatLE();
-        boolean respawn = payload.readBoolean();
-        if (payload.readBoolean()) payload.readUnsignedIntLE();
+        boolean respawn = readFlag(payload);
+        if (readFlag(payload)) payload.readUnsignedIntLE();
         requireFullyRead(payload, "ChangeDimension");
         return new ChangeDimensionPacket(dimensionId, x, y, z, respawn);
     }
@@ -920,7 +983,7 @@ public final class BedrockPacketCodec {
             throw new IllegalArgumentException("Truncated NetworkStackLatency packet");
         }
         long timestamp = payload.readLongLE();
-        boolean fromServer = payload.readBoolean();
+        boolean fromServer = readFlag(payload);
         requireFullyRead(payload, "NetworkStackLatency");
         return new NetworkStackLatencyPacket(timestamp, fromServer);
     }
@@ -1114,7 +1177,7 @@ public final class BedrockPacketCodec {
     }
 
     private static TextPacket decodeText(ByteBuf payload) {
-        payload.readBoolean();
+        readFlag(payload);
         int category = BedrockBinary.readUnsignedVarInt(payload);
         int type = payload.readUnsignedByte();
         if ((category != 1 || type != 1) && (category != 2 || type != 2) && (category != 0 || type != 0)) return null;
@@ -1125,11 +1188,11 @@ public final class BedrockPacketCodec {
             int count = BedrockBinary.readUnsignedVarInt(payload);
             if (count < 0 || count > 4) throw new IllegalArgumentException("Invalid text parameter count");
             for (int i = 0; i < count; i++) parameters.add(BedrockBinary.readString(payload, MAX_TEXT_BYTES));
-            payload.readBoolean();
+            readFlag(payload);
         }
         String xuid = BedrockBinary.readString(payload, 64);
         BedrockBinary.readString(payload, 256);
-        if (payload.readBoolean()) BedrockBinary.readString(payload, MAX_TEXT_BYTES);
+        if (readFlag(payload)) BedrockBinary.readString(payload, MAX_TEXT_BYTES);
         requireFullyRead(payload, "Text");
         return new TextPacket(switch (type) {
                     case 1 -> TextPacket.Type.CHAT;

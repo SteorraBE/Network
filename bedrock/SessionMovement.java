@@ -74,6 +74,10 @@ final class SessionMovement {
             if (actionType == PlayerActionType.RESPAWN && session.currentWorld != null) session.moveToWorldSpawn(lastPlayerInputTick, true);
             return;
         }
+        if (actionType == PlayerActionType.START_FLYING || actionType == PlayerActionType.STOP_FLYING) {
+            session.client.flight(actionType == PlayerActionType.START_FLYING);
+            return;
+        }
         if (actionType != PlayerActionType.CREATIVE_DESTROY_BLOCK || session.currentWorld == null || session.player.gameMode() != 1) {
             return;
         }
@@ -115,6 +119,8 @@ final class SessionMovement {
 
         if (!session.player.alive()) return;
         if (awaitingTeleport && !acknowledgesTeleport(packet)) return;
+        if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_STOP_FLYING)) session.client.flight(false);
+        else if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_START_FLYING)) session.client.flight(true);
         if (!BedrockPlayerMovement.withinPlausibleRange(session.player, packet, ticks)) {
             sendMovementCorrection(packet);
             return;

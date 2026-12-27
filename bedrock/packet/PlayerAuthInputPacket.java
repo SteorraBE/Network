@@ -45,6 +45,8 @@ public record PlayerAuthInputPacket(
     public static final int FLAG_PERFORM_BLOCK_ACTIONS = 35;
     public static final int FLAG_PERFORM_ITEM_STACK_REQUEST = 36;
     public static final int FLAG_HANDLED_TELEPORT = 37;
+    public static final int FLAG_START_FLYING = 42;
+    public static final int FLAG_STOP_FLYING = 43;
     public static final int FLAG_IN_CLIENT_PREDICTED_IN_VEHICLE = 45;
     public static final int FLAG_VERTICAL_COLLISION = 50;
 

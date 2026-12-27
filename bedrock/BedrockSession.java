@@ -45,6 +45,11 @@ import com.jaiden.steorra.core.network.bedrock.packet.BedrockPacketCodec;
 import com.jaiden.steorra.core.network.bedrock.packet.BiomeDefinitionListPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.ClientCacheStatusPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.DisconnectPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.BlockPickRequestPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.RequestAbilityPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.NetworkStackLatencyPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.EmotePacket;
+import com.jaiden.steorra.core.network.bedrock.packet.EmoteListPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.InteractPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.JigsawStructureDataPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.LoginPacket;
@@ -103,6 +108,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     final SessionMovement movement = new SessionMovement(this);
     final SessionProjectiles projectiles = new SessionProjectiles(this);
     final SessionSurvival survival = new SessionSurvival(this);
+    final SessionClient client = new SessionClient(this);
     final SessionTracking tracking = new SessionTracking(this);
 
     private static final AtomicLongFieldUpdater<BedrockSession> LOCATION_EPOCH =
@@ -316,6 +322,14 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 || packetId == BedrockProtocol.PLAYER_AUTH_INPUT_PACKET))
             throw new IllegalArgumentException("Gameplay input before login");
         if (packetId == BedrockProtocol.INVENTORY_TRANSACTION_PACKET && !inventory.acceptTransaction()) return;
+        switch (packetId) {
+            case BedrockProtocol.MOVE_PLAYER_PACKET, BedrockProtocol.UPDATE_BLOCK_PACKET,
+                    BedrockProtocol.LEVEL_EVENT_PACKET, BedrockProtocol.SET_ACTOR_MOTION_PACKET,
+                    BedrockProtocol.SET_ACTOR_LINK_PACKET, BedrockProtocol.SET_HEALTH_PACKET,
+                    BedrockProtocol.SET_SPAWN_POSITION_PACKET, BedrockProtocol.CHANGE_DIMENSION_PACKET -> {
+                return;
+            }
+        }
         BedrockPacket decoded = BedrockPacketCodec.decode(packetId, packet);
         if (decoded instanceof RequestNetworkSettingsPacket request) {
             handleRequestNetworkSettings(request);
@@ -368,6 +382,18 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             handleText(text);
         } else if (decoded instanceof BedrockCommands.Request request) {
             if (request.playerOrigin()) handleCommand(request.command());
+        } else if (decoded instanceof NetworkStackLatencyPacket ping) {
+            client.latency(ping);
+        } else if (decoded instanceof BedrockInventory.ScreenOptions options) {
+            if (state == State.PLAY || state == State.AWAITING_START_GAME) inventory.options = options;
+        } else if (decoded instanceof BlockPickRequestPacket pick) {
+            inventory.pickBlock(pick);
+        } else if (decoded instanceof RequestAbilityPacket request) {
+            client.ability(request);
+        } else if (decoded instanceof EmoteListPacket list) {
+            client.equipEmotes(list);
+        } else if (decoded instanceof EmotePacket emote) {
+            client.emote(emote);
         } else if (decoded instanceof SetPlayerGameTypePacket) {
             if (state == State.PLAY && player != null && player.initialized()) sendCurrentGameMode();
         } else if (decoded instanceof PacketViolationWarningPacket warning) {
@@ -872,8 +898,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         return server != null && server.getOperatorStore() != null && server.getOperatorStore().isOperator(identity);
     }
 
-    private void sendAbilities() {
-        sendPacket(new BedrockInventory.Abilities(player.entityUniqueId(), player.gameMode(), isOperator()), true);
+    void sendAbilities() {
+        sendPacket(new BedrockInventory.Abilities(player.entityUniqueId(), player.gameMode(), isOperator(), client.flying()), true);
     }
 
     private void sendCurrentGameMode() {
@@ -926,6 +952,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             combat.fallTracker.reset();
             survival.resetNutritionTimer();
             player.setCommandGameMode(mode);
+            client.resetFlight();
             if (!player.takesSurvivalDamage()) {
                 hazards.clearFire();
             }

@@ -17,7 +17,7 @@ public sealed interface BedrockPacket permits PlayerNameTagPacket, MobEffectPack
         PlayerAuthInputPacket, PlayerListPacket, PlayerAttributesPacket, PlayerExperiencePacket,
         ActorHealthPacket, ActorEventPacket, PassiveActorDataPacket, DeathInfoPacket, DisconnectPacket,
         RemoveActorPacket, RequestChunkRadiusPacket, RequestNetworkSettingsPacket,
-        ClientCacheStatusPacket,
+        ClientCacheStatusPacket, BlockPickRequestPacket, RequestAbilityPacket, EmotePacket, EmoteListPacket,
         ResourcePackClientResponsePacket, ResourcePackStackPacket, ResourcePacksInfoPacket,
         ResourcePackDataInfoPacket, ResourcePackChunkRequestPacket, ResourcePackChunkDataPacket,
         RespawnPacket, ServerboundLoadingScreenPacket, ServerToClientHandshakePacket, SetActorLinkPacket, SetActorMotionPacket, SetCommandsEnabledPacket, SetDifficultyPacket,

@@ -257,7 +257,11 @@ final class SessionTracking {
             long tick = server == null ? 0 : server.getTickCount();
             playerView.refresh(session.playerTracker.snapshot(), session.player.entityRuntimeId(), session.currentWorld, session.chunks.chunkView,
                     session.player.uniqueId(), session.playerTracker.nameTags(),
-                    tick, packet -> session.sendPacket(packet, true));
+                    tick, packet -> {
+                        session.sendPacket(packet, true);
+                        if (packet instanceof com.jaiden.steorra.core.network.bedrock.packet.AddPlayerPacket added)
+                            session.playerTracker.sendEquippedEmotes(session, added);
+                    });
         });
     }
 

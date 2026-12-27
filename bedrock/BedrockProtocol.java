@@ -28,6 +28,10 @@ public final class BedrockProtocol {
     public static final int INVENTORY_TRANSACTION_PACKET = 0x1E;
     public static final int MOB_EQUIPMENT_PACKET = 0x1F;
     public static final int INTERACT_PACKET = 0x21;
+    public static final int BLOCK_PICK_REQUEST_PACKET = 0x22;
+    public static final int EMOTE_PACKET = 0x8A;
+    public static final int EMOTE_LIST_PACKET = 0x98;
+    public static final int REQUEST_ABILITY_PACKET = 0xB8;
     public static final int PLAYER_ACTION_PACKET = 0x24;
     public static final int SET_ACTOR_DATA_PACKET = 0x27;
     public static final int SET_ACTOR_MOTION_PACKET = 0x28;

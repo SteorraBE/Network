@@ -72,11 +72,23 @@ public final class BedrockInventory {
         @Override public int packetId() { return BedrockProtocol.INVENTORY_SLOT_PACKET; }
     }
 
-    public record ScreenOptions() implements BedrockPacket {
+    public record ScreenOptions(int leftTab, int rightTab, boolean filtering, int inventoryLayout,
+                                int craftingLayout) implements BedrockPacket {
+        public ScreenOptions() { this(5, 2, true, 2, 0); }
+
+        public ScreenOptions {
+            if (leftTab < 0 || leftTab > 6 || rightTab < 0 || rightTab > 3 || inventoryLayout < 0
+                    || inventoryLayout > 3 || craftingLayout < 0 || craftingLayout > 3)
+                throw new IllegalArgumentException("Invalid inventory options");
+        }
+
         @Override public int packetId() { return BedrockProtocol.SET_PLAYER_INVENTORY_OPTIONS_PACKET; }
     }
 
-    public record Abilities(long entityUniqueId, int gameMode, boolean operator) implements BedrockPacket {
+    public record Abilities(long entityUniqueId, int gameMode, boolean operator, boolean flying) implements BedrockPacket {
+        public Abilities(long entityUniqueId, int gameMode, boolean operator) {
+            this(entityUniqueId, gameMode, operator, false);
+        }
         @Override public int packetId() { return BedrockProtocol.UPDATE_ABILITIES_PACKET; }
     }
 

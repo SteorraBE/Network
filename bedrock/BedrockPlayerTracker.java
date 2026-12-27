@@ -19,6 +19,7 @@ import com.jaiden.steorra.core.gameplay.WorldLight;
 import com.jaiden.steorra.core.network.bedrock.packet.ActorEventPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.AddPlayerPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.AnimatePacket;
+import com.jaiden.steorra.core.network.bedrock.packet.BedrockPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.MovePlayerPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActorDataPacket;
@@ -588,6 +589,25 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
 
     public void refreshCommands() {
         players.keySet().forEach(BedrockSession::refreshAvailableCommands);
+    }
+
+    void relayEmote(BedrockSession source, BedrockPacket packet) {
+        Snapshot sender = players.get(source);
+        if (sender == null || !sender.alive() || sender.gameMode() == 6) return;
+        players.forEach((viewer, player) -> {
+            if (viewer == source || player.world() != sender.world()) return;
+            viewer.transport.execute(() -> {
+                if (!viewer.transport.isClosed() && viewer.currentWorld == sender.world()
+                        && viewer.pendingWorldChange == null && viewer.tracking.playerView.sees(sender.runtimeId()))
+                    viewer.sendPacket(packet, true);
+            });
+        });
+    }
+
+    void sendEquippedEmotes(BedrockSession viewer, AddPlayerPacket added) {
+        var source = sessions.get(added.uuid());
+        var equipped = source == null ? null : source.client.equipped;
+        if (equipped != null && equipped.runtimeId() == added.runtimeId()) viewer.sendPacket(equipped, true);
     }
 
     void swing(BedrockSession source, AnimatePacket animation) {

@@ -19,6 +19,8 @@ import com.jaiden.steorra.core.gameplay.HopperTransfers;
 import com.jaiden.steorra.core.network.NetworkPolicy;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.InteractPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.BlockPickRequestPacket;
+import com.jaiden.steorra.core.player.ItemRegistry;
 import com.jaiden.steorra.core.player.BuildingHotbar;
 import com.jaiden.steorra.core.player.BuildingInventory;
 import com.jaiden.steorra.core.player.SurvivalSlots;
@@ -44,6 +46,9 @@ final class SessionInventory {
     SessionInventory(BedrockSession session) {
         this.session = session;
     }
+
+    BedrockInventory.ScreenOptions options = new BedrockInventory.ScreenOptions();
+    private final NetworkPolicy.Bucket picks = new NetworkPolicy.Bucket(8, 1);
 
     void handleInteract(InteractPacket packet) {
         if (session.state() != BedrockSession.State.PLAY) {
@@ -73,6 +78,7 @@ final class SessionInventory {
         var positionOnOpen = new BedrockBinary.BlockPosition(
                 (int) Math.floor(session.player.x()), (int) Math.floor(session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET),
                 (int) Math.floor(session.player.z()));
+        session.sendPacket(options, true);
         session.sendPacket(new BedrockInventory.OpenPlayerInventory(positionOnOpen), true);
         if (session.player.activeInventory().cursor().count() != 0) sendCursor(session.player.activeInventory());
         if (session.player.takesSurvivalDamage()) sendCraftingGrid();
@@ -114,11 +120,88 @@ final class SessionInventory {
                 return;
             }
         }
+        selectSlot(slot);
+    }
+
+    private void selectSlot(int slot) {
         if (session.playerTracker != null && slot != session.player.selectedSlot()) session.playerTracker.clearHook(session);
         session.player.selectHotbarSlot(slot);
         if (session.survival.isEating() && !session.survival.isEating(slot)) session.survival.setEating(null);
         if (session.projectiles.isDrawingBow() && !session.projectiles.isDrawingBow(slot)) session.projectiles.setDrawingBow(null);
         session.publishPlayerState();
+    }
+
+    void pickBlock(BlockPickRequestPacket request) {
+        if (!session.buildingReady() || !session.canUseInventory() || hasOpenWindow()
+                || request.hotbarSize() < 1 || request.hotbarSize() > BuildingHotbar.SIZE
+                || !picks.take(1, System.nanoTime())) return;
+        var actor = session.player;
+        var world = session.currentWorld;
+        var pos = request.position();
+        if (!session.chunks.isWatching(pos) || !BedrockBuilding.inReach(actor, pos)) return;
+        var block = world.blockState(pos.x(), pos.y(), pos.z());
+        if ("minecraft:air".equals(block.identifier())) return;
+        int material = ItemRegistry.materialIndex(block.identifier());
+        if (material < 0 || !ItemRegistry.MATERIALS.get(material).block()) return;
+
+        var before = actor.inventory();
+        var contents = before.contents();
+        if (contents.cursor().count() != 0) return;
+        int mode = actor.gameMode();
+        int selected = before.selectedSlot();
+        var slots = contents.slots();
+        if (slots.get(selected).materialIndex() == material) {
+            sendHotbarSelection();
+            return;
+        }
+        int source = -1;
+        int empty = -1;
+        for (int i = 0; i < slots.size(); i++) {
+            if (slots.get(i).materialIndex() == material) {
+                source = i;
+                break;
+            }
+            if (empty < 0 && slots.get(i).count() == 0) empty = i;
+        }
+        if (source < 0 && mode != 1) return;
+        int target = source >= 0 && source < request.hotbarSize() ? source
+                : empty >= 0 && empty < request.hotbarSize() ? empty : selected;
+        if (target >= request.hotbarSize()) return;
+        var after = contents;
+        if (source != target) {
+            if (source < 0) {
+                if (empty < 0 || request.withData()) return;
+                var item = new BuildingInventory.Stack(material, 1);
+                if (BedrockBuilding.stack(world, item, session.blockRuntimeIds).itemId() == 0) return;
+                if (empty != target) after = after.withSlot(empty, slots.get(target));
+                after = after.withSlot(target, item);
+            } else {
+                after = after.withSlot(source, slots.get(target)).withSlot(target, slots.get(source));
+            }
+        }
+        if (session.events() != null) {
+            if (after != contents) {
+                var change = new InventoryTransactionEvent(actor, contents, after);
+                session.events().call(change);
+                if (change.isCancelled()) {
+                    sendBuildingInventory(true);
+                    return;
+                }
+            }
+            if (target != selected) {
+                var change = new PlayerHotbarChangeEvent(actor, selected, target);
+                session.events().call(change);
+                if (change.isCancelled()) {
+                    sendBuildingInventory(true);
+                    return;
+                }
+            }
+        }
+        if (!session.buildingReady() || session.currentWorld != world || actor != session.player
+                || !actor.commitInventory(before, mode, after, before.equipment())) return;
+        selectSlot(target);
+        if (after == contents) sendHotbarSelection();
+        else sendBuildingInventory(true);
     }
 
     void sendInventoryBootstrap() {
@@ -132,7 +215,7 @@ final class SessionInventory {
                 List.of(BedrockInventory.ItemStack.EMPTY)), true);
         sendHotbarSelection();
         session.sendBatch(BedrockItems.craftingBatch(session.player.world(), session.blockRuntimeIds));
-        session.sendPacket(new BedrockInventory.ScreenOptions(), true);
+        session.sendPacket(options, true);
     }
 
     void sendArmorInventory() {

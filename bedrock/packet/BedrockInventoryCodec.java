@@ -161,13 +161,13 @@ final class BedrockInventoryCodec {
         return output;
     }
 
-    static ByteBuf screenOptions() {
+    static ByteBuf screenOptions(BedrockInventory.ScreenOptions options) {
         ByteBuf output = Unpooled.buffer(5);
-        BedrockBinary.writeVarInt(output, 5);
-        BedrockBinary.writeVarInt(output, 2);
-        output.writeBoolean(true);
-        BedrockBinary.writeVarInt(output, 2);
-        BedrockBinary.writeVarInt(output, 0);
+        BedrockBinary.writeVarInt(output, options.leftTab());
+        BedrockBinary.writeVarInt(output, options.rightTab());
+        output.writeBoolean(options.filtering());
+        BedrockBinary.writeVarInt(output, options.inventoryLayout());
+        BedrockBinary.writeVarInt(output, options.craftingLayout());
         return output;
     }
 
@@ -241,7 +241,7 @@ final class BedrockInventoryCodec {
         int noClip = 1 << 17;
         int operator = 1 << 6;
         int values = speedValues | switch (packet.gameMode()) {
-            case 1 -> interaction | creative;
+            case 1 -> interaction | creative | (packet.flying() ? flying : 0);
             case 2 -> interaction & ~3;
             case 6 -> noClip | flying | (1 << 8) | (1 << 10);
             default -> interaction;
