@@ -75,18 +75,18 @@ final class SessionChunks {
 
         Server server = Server.getInstance();
         World world = session.player == null ? server.getDefaultWorld() : session.player.world();
-        int requestedRadius = packet.radius();
-        int clientMaxRadius = Math.max(1, packet.maxRadius());
-        int radius = Math.min(Math.min(server.getMaxChunkRadius(), clientMaxRadius), Math.max(1, requestedRadius));
+        applyChunkRadius(packet, world, server.getMaxChunkRadius(), session.state() == BedrockSession.State.AWAITING_START_GAME);
+    }
+
+    void applyChunkRadius(RequestChunkRadiusPacket packet, World world, int serverMax, boolean joining) {
+        int radius = Math.max(1, Math.min(serverMax, Math.min(packet.maxRadius(), packet.radius())));
+        if (!joining && session.currentWorld == world && radius == acceptedChunkRadius) return;
+
         session.sendPacket(new ChunkRadiusUpdatedPacket(radius), true);
         acceptedChunkRadius = radius;
         session.attachWorld(world);
-        updateChunkView(session.state() == BedrockSession.State.AWAITING_START_GAME ? SPAWN_CHUNK_RADIUS : 0);
-        if (session.state() == BedrockSession.State.AWAITING_START_GAME) finishSpawnWhenReady();
-        else if (!session.transport.isClosed()) {
-            System.out.println("[Bedrock] Refreshed world chunks; requestedRadius=" + requestedRadius +
-                    " clientMaxRadius=" + clientMaxRadius + " acceptedRadius=" + radius);
-        }
+        updateChunkView(joining ? SPAWN_CHUNK_RADIUS : 0);
+        if (joining) finishSpawnWhenReady();
     }
 
     void updateChunkView(int immediateRadius) {
