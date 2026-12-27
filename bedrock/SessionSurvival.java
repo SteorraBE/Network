@@ -47,12 +47,31 @@ final class SessionSurvival {
         return active == null ? 0 : active.visible().amplifier + 1;
     }
 
+    void restoreEffects() {
+        session.player.timedEffects().forEach((name, ticks) -> {
+            var potion = SplashPotion.valueOf(name);
+            effects.computeIfAbsent(potion.family(), ActivePotion::new).extend(potion, ticks);
+        });
+        syncEffects();
+    }
+
+    void syncEffects() {
+        for (var active : effects.values()) sendEffect(active.visible(), MobEffectPacket.ADD, active.remaining());
+    }
+
+    void clearEffects() {
+        effects.clear();
+        session.player.captureEffects(effects.values());
+    }
+
     void extendEffect(SplashPotion potion, int ticks) {
         if (ticks <= 0 || potion.ticks == 0) return;
         var family = potion.family();
         var active = effects.computeIfAbsent(family, ActivePotion::new);
         boolean added = active.remaining() == 0;
-        if (!active.extend(potion, ticks)) return;
+        boolean changed = active.extend(potion, ticks);
+        session.player.captureEffects(effects.values());
+        if (!changed) return;
         if (family == SplashPotion.POISON && added) poisonTicks = 0;
         if (family == SplashPotion.REGENERATION && added) regenerationTicks = 0;
         if (family == SplashPotion.FIRE_RESISTANCE) session.hazards.burnTicks = 0;
@@ -78,6 +97,7 @@ final class SessionSurvival {
                 sendEffect(active.visible(), MobEffectPacket.UPDATE, active.remaining());
             }
         }
+        session.player.captureEffects(effects.values());
         if (poison && session.player.health() > 1)
             session.combat.damagePlayer(1, " was poisoned.", session.player.inputTick(), DamageKind.POISON, null);
     }

@@ -365,7 +365,7 @@ final class SessionCombat {
                 session.sendPacket(new MobEffectPacket(session.player.entityRuntimeId(), MobEffectPacket.REMOVE, potion.effect,
                         potion.amplifier, 0, tick), true);
             }
-            session.survival.effects.clear();
+            session.survival.clearEffects();
             var server = Server.getInstance();
             var death = new PlayerDeathEvent(session.player, cause, server == null || server.isKeepInventoryEnabled());
             if (session.events() != null) session.events().call(death);

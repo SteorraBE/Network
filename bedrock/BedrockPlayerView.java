@@ -93,6 +93,12 @@ final class BedrockPlayerView {
         return visible.containsKey(runtimeId);
     }
 
+    void despawn(Consumer<BedrockPacket> send) {
+        for (var actor : visible.values()) send.accept(new RemoveActorPacket(actor.entry().uniqueId()));
+        labels.clear();
+        visible.clear();
+    }
+
     void clear() {
         listed.clear();
         visible.clear();

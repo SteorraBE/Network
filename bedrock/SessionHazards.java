@@ -14,7 +14,6 @@ import com.jaiden.steorra.core.player.PlayerCollision;
 import com.jaiden.steorra.core.world.PortalLink;
 import com.jaiden.steorra.core.world.Portals;
 
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class SessionHazards {
@@ -37,8 +36,6 @@ final class SessionHazards {
     private int portalDelay;
     private World portalTarget;
     private PortalLink.ReturnTrip returnTrip;
-    BlockPosition pendingLanding;
-    private boolean resolvingPortal;
     private boolean mustExitPortal;
 
     SessionHazards(BedrockSession session) {
@@ -49,6 +46,7 @@ final class SessionHazards {
         if (!hazardTickQueued.compareAndSet(false, true)) return;
         session.transport.execute(() -> {
             try {
+                session.travel.tick();
                 if (!session.transport.isClosed() && session.state() == BedrockSession.State.PLAY && session.player != null && session.player.initialized()
                         && session.player.alive()) tickHazards();
             } finally {
@@ -58,7 +56,7 @@ final class SessionHazards {
     }
 
     private void tickPortal() {
-        if (resolvingPortal) return;
+        if (session.travel.busy()) return;
         if (portalDelay > 0) {
             portalDelay--;
             return;
@@ -79,43 +77,19 @@ final class SessionHazards {
         if (target == null || ++portalTicks < (session.player.gameMode() == 1 ? 1 : 40)) return;
         portalTicks = 0;
         portalDelay = 80;
-        if (!block.equals("minecraft:portal") || session.chunks.chunkPreparation == null) {
+        if (!block.equals("minecraft:portal")) {
             session.transferToWorld(session.player, target, accepted -> { });
             return;
         }
-        var source = session.currentWorld;
-        var actor = session.player;
-        long epoch = session.locationEpoch();
-        var origin = new BlockPosition(x, y, z);
-        var previous = returnTrip;
-        resolvingPortal = session.chunks.chunkPreparation.tryExecuteJoin(() -> {
-            PortalLink link;
-            try {
-                link = PortalLink.resolve(target, origin, previous);
-            } catch (RuntimeException failure) {
-                session.transport.execute(() -> resolvingPortal = false);
-                return;
-            }
-            session.transport.execute(() -> {
-                resolvingPortal = false;
-                if (!session.buildingReady() || session.player != actor || session.currentWorld != source || session.locationEpoch() != epoch
-                        || target.closed() || session.transport.isClosed() || Math.abs(session.player.x() - x - 0.5) > 1.5
-                        || Math.abs(session.player.z() - z - 0.5) > 1.5
-                        || Math.abs(session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET - y) > 1.5
-                        || !source.blockState(x, y, z).identifier().equals("minecraft:portal")) return;
-                session.startTransfer(actor, target, link, accepted -> {
-                    if (accepted) returnTrip = new PortalLink.ReturnTrip(source, origin, link.feet());
-                });
-            });
-        });
+        session.travel.request(session.player, target, new BlockPosition(x, y, z), returnTrip, accepted -> {});
+    }
+
+    void rememberPortal(PortalLink.ReturnTrip trip) {
+        returnTrip = trip;
     }
 
     private void tickHazards() {
-        if (session.pendingWorldChange != null) {
-            if (System.nanoTime() - session.pendingWorldChangeNanos > TimeUnit.SECONDS.toNanos(10))
-                session.transport.close("Dimension transfer timed out");
-            return;
-        }
+        if (session.pendingWorldChange != null) return;
         session.inventory.flushInventoryCorrection();
         if (session.inventory.containerKind == SessionInventory.ContainerKind.PLUGIN) session.tracking.refreshStorage();
         tickPortal();
@@ -197,12 +171,9 @@ final class SessionHazards {
         heatCooldown = 0;
     }
 
-    BlockPosition finishTransfer() {
-        var landing = pendingLanding;
-        pendingLanding = null;
+    void finishTransfer() {
         mustExitPortal = true;
         portalTarget = null;
         portalTicks = 0;
-        return landing;
     }
 }

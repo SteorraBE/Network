@@ -275,6 +275,14 @@ final class SessionTracking {
         });
     }
 
+    void removeWorldActors() {
+        for (var actors : java.util.List.of(visibleDrops, visibleOrbs, visibleTnt, visibleProjectiles, visibleHooks)) {
+            for (long id : actors.keySet()) session.sendPacket(new RemoveActorPacket(id), true);
+        }
+        mobView.despawn(packet -> session.sendPacket(packet, true));
+        playerView.despawn(packet -> session.sendPacket(packet, true));
+    }
+
     void clearEntities() {
         visibleDrops.clear();
         visibleOrbs.clear();

@@ -61,6 +61,11 @@ final class BedrockMobView {
         return visible.containsKey(runtimeId);
     }
 
+    void despawn(Consumer<BedrockPacket> send) {
+        for (long id : visible.keySet()) send.accept(new RemoveActorPacket(id));
+        visible.clear();
+    }
+
     void clear() {
         visible.clear();
     }

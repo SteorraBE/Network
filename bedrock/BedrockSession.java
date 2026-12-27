@@ -2,9 +2,7 @@ package com.jaiden.steorra.core.network.bedrock;
 
 import com.jaiden.steorra.api.command.CommandManager;
 import com.jaiden.steorra.api.command.CommandSender;
-import com.jaiden.steorra.api.event.BlockPlaceCompleteEvent;
 import com.jaiden.steorra.api.event.EventBus;
-import com.jaiden.steorra.api.event.PlayerBlockPlaceEvent;
 import com.jaiden.steorra.api.event.PlayerChatEvent;
 import com.jaiden.steorra.api.event.PlayerCommandEvent;
 import com.jaiden.steorra.api.event.PlayerGameModeChangeEvent;
@@ -14,7 +12,6 @@ import com.jaiden.steorra.api.event.PlayerLoginEvent;
 import com.jaiden.steorra.api.event.PlayerQuitEvent;
 import com.jaiden.steorra.api.event.PlayerRespawnEvent;
 import com.jaiden.steorra.api.event.PlayerTeleportEvent;
-import com.jaiden.steorra.api.event.PlayerWorldChangeEvent;
 import com.jaiden.steorra.api.plugin.PluginScreen;
 import com.jaiden.steorra.api.plugin.Sidebar;
 import com.jaiden.steorra.api.scheduler.SyncTask;
@@ -46,7 +43,6 @@ import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockPacketCodec;
 import com.jaiden.steorra.core.network.bedrock.packet.BiomeDefinitionListPacket;
-import com.jaiden.steorra.core.network.bedrock.packet.ChangeDimensionPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.ClientCacheStatusPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.DisconnectPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.InteractPacket;
@@ -82,7 +78,6 @@ import com.jaiden.steorra.core.player.BuildingInventory;
 import com.jaiden.steorra.core.player.ItemRegistry;
 import com.jaiden.steorra.core.player.PlayerCollision;
 import com.jaiden.steorra.core.player.SteorraPlayer;
-import com.jaiden.steorra.core.world.PortalLink;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
@@ -162,7 +157,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private CompletableFuture<SteorraPlayer> joiningPlayer;
     BuildingStorage storage;
     World pendingWorldChange;
-    long pendingWorldChangeNanos;
+    final SessionTravel travel = new SessionTravel(this);
     final CommandSender commandSender = new CommandSender() {
         @Override public void sendMessage(String message) {
             transport.execute(() -> {
@@ -757,6 +752,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
         if (player.initialized()) return;
         player.markInitialized();
+        survival.restoreEffects();
         var server = Server.getInstance();
         if (server != null) sendAvailableCommands(server.getCommandManager());
         if (blockRuntimeIds != null) inventory.sendBuildingInventory(true);
@@ -1050,7 +1046,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private void closePlayer() {
-        releaseDestination(reservedDestination);
+        disconnecting = true;
+        travel.close();
         Server server = Server.getInstance();
         if (player != null && player.initialized() && eventBus != null) {
             var quit = new PlayerQuitEvent(player, server != null && !server.isRunning());
@@ -1092,96 +1089,20 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
     }
 
-    private record Destination(World world) {}
-    private volatile Destination reservedDestination;
-
-    private synchronized Destination reserveDestination(World world) {
-        if (world == null || reservedDestination != null || transport.isClosed()) return null;
-        synchronized (world) {
-            if (world.closed()) return null;
-            world.retainChunk(world.spawn().x() >> 4, world.spawn().z() >> 4);
-            reservedDestination = new Destination(world);
-            return reservedDestination;
-        }
-    }
-
-    private synchronized void releaseDestination(Destination reservation) {
-        if (reservation == null || reservation != reservedDestination) return;
-        reservedDestination = null;
-        World target = reservation.world();
-        if (!target.closed()) target.releaseChunk(target.spawn().x() >> 4, target.spawn().z() >> 4);
-    }
-
     public void transferToWorld(SteorraPlayer requestedPlayer, World target, Consumer<Boolean> result) {
-        Destination reservation = reserveDestination(target);
-        if (reservation == null) {
-            result.accept(false);
-            return;
-        }
-        try {
-            transport.execute(() -> transferReserved(requestedPlayer, reservation, null, result));
-        } catch (RuntimeException failure) {
-            releaseDestination(reservation);
-            throw failure;
-        }
+        travel.request(requestedPlayer, target, null, null, result);
     }
 
-    void startTransfer(SteorraPlayer requestedPlayer, World target, PortalLink link, Consumer<Boolean> result) {
-        transferReserved(requestedPlayer, reserveDestination(target), link, result);
+    boolean canTravel(SteorraPlayer actor) {
+        return !disconnecting && !transport.isClosed() && state == State.PLAY && actor != null
+                && player == actor && actor.initialized() && actor.alive() && !actor.closed()
+                && currentWorld != null && actor.world() == currentWorld;
     }
 
-    private void transferReserved(SteorraPlayer requestedPlayer, Destination reservation, PortalLink link,
-                                  Consumer<Boolean> result) {
-        if (reservation == null || reservation != reservedDestination) {
-            result.accept(false);
-            return;
-        }
-        try {
-            beginTransfer(requestedPlayer, reservation.world(), link, result);
-        } finally {
-            if (pendingWorldChange == null) releaseDestination(reservation);
-        }
-    }
-
-    private void beginTransfer(SteorraPlayer requestedPlayer, World target, PortalLink link, Consumer<Boolean> result) {
-        boolean accepted = state == State.PLAY && player == requestedPlayer && player != null
-                && player.initialized() && player.alive() && currentWorld != null && target != null
-                && !target.closed() && pendingWorldChange == null
-                && currentWorld != target
-                && target.settings().dimensionId() >= 0 && target.settings().dimensionId() <= 2;
-        if (accepted && eventBus != null) {
-            var event = new PlayerWorldChangeEvent(player, currentWorld, target);
-            eventBus.call(event);
-            accepted = !event.isCancelled();
-        }
-        if (accepted && link != null && !link.frame().isEmpty()) {
-            if (eventBus != null) {
-                var placement = new PlayerBlockPlaceEvent(player, target, link.frame(), PlayerBlockPlaceEvent.Cause.ITEM);
-                eventBus.call(placement);
-                accepted = !placement.isCancelled();
-            }
-            if (accepted) {
-                accepted = link.create(target);
-                if (accepted && eventBus != null) eventBus.call(new BlockPlaceCompleteEvent(player, target, link.frame()));
-            }
-        }
-        if (accepted) {
-            hazards.pendingLanding = link == null ? null : link.feet();
-            inventory.closeActiveInventory();
-            projectiles.setDrawingBow(null);
-            building.blockBreakProcessor.reset(currentWorld);
-            pendingWorldChange = target;
-            pendingWorldChangeNanos = System.nanoTime();
-            if (target.settings().dimensionId() == currentWorld.settings().dimensionId()) {
-                finishWorldChange();
-                result.accept(true);
-                return;
-            }
-            var spawn = hazards.pendingLanding == null ? target.settings().spawn() : hazards.pendingLanding;
-            sendPacket(new ChangeDimensionPacket(target.settings().dimensionId(), spawn.x() + 0.5F,
-                    spawn.y() + BedrockProtocol.PLAYER_POSITION_OFFSET, spawn.z() + 0.5F, false), true);
-        }
-        result.accept(accepted);
+    void prepareDeparture() {
+        inventory.closeActiveInventory();
+        projectiles.setDrawingBow(null);
+        building.blockBreakProcessor.reset(currentWorld);
     }
 
     public void giveItem(SteorraPlayer requestedPlayer, BuildingInventory.Stack stack,
@@ -1202,29 +1123,16 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     void finishWorldChange() {
-        World target = pendingWorldChange;
-        if (target == null || player == null || target.closed()) return;
-        pendingWorldChange = null;
-        pendingWorldChangeNanos = 0;
-        try {
-            arrive(target);
-        } finally {
-            releaseDestination(reservedDestination);
-        }
+        travel.acknowledge();
     }
 
-    private void arrive(World target) {
+    void arrive(World target) {
+        tracking.removeWorldActors();
         attachWorld(target);
         if (playerTracker != null) playerTracker.clearHook(this);
         advanceLocationEpoch();
-        var landing = hazards.finishTransfer();
-        if (landing != null && PlayerCollision.safeLanding(target, landing)) {
-            player.moveToWorld(target, landing, movement.lastPlayerInputTick);
-        } else {
-            player.moveToWorld(target);
-            player.updateInput(player.x(), player.y(), player.z(), player.pitch(), player.yaw(), player.headYaw(),
-                    player.onGround(), movement.lastPlayerInputTick);
-        }
+        hazards.finishTransfer();
+        survival.syncEffects();
         combat.fallTracker.reset();
         movement.posture = Posture.STANDING;
         hazards.resetAirAndContact();
@@ -1347,7 +1255,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (playerTracker != null) playerTracker.clearHook(this);
         advanceLocationEpoch();
         if (respawning) {
-            survival.effects.clear();
+            survival.clearEffects();
             combat.resetAfterRespawn();
         }
         survival.resetNutritionTimer();
