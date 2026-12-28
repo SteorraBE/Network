@@ -69,6 +69,7 @@ final class SessionMovement {
         }
 
         PlayerActionType actionType = PlayerActionType.fromWireValue(packet.action());
+        if (actionType == PlayerActionType.LEGACY_SET_ENCHANTMENT_SEED) return;
         if (actionType == PlayerActionType.CHANGE_DIMENSION_ACK) {
             session.finishWorldChange();
             return;
