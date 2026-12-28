@@ -5,7 +5,9 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.DefaultThreadFactory;
 import org.cloudburstmc.netty.channel.nethernet.NetherNetChannel;
 import org.cloudburstmc.netty.channel.nethernet.NetherNetChannelFactory;
@@ -24,7 +26,7 @@ import java.util.List;
 import java.util.function.IntSupplier;
 
 public final class NetherNetServer implements AutoCloseable {
-    private final NioEventLoopGroup group;
+    private final EventLoopGroup group;
     private final Channel channel;
 
     public NetherNetServer(int signalingPort, int webRtcPort, String advertisedAddress, Path identityFile,
@@ -63,7 +65,7 @@ public final class NetherNetServer implements AutoCloseable {
         }
         NetherNetHTTPServerSignaling signaling = builder.build();
 
-        group = new NioEventLoopGroup(2, new DefaultThreadFactory("Steorra-NetherNet"));
+        group = new MultiThreadIoEventLoopGroup(2, new DefaultThreadFactory("Steorra-NetherNet"), NioIoHandler.newFactory());
         try {
             ChannelFuture binding = new ServerBootstrap()
                     .group(group)
