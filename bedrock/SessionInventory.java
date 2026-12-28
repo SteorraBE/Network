@@ -8,6 +8,7 @@ import com.jaiden.steorra.api.event.ItemCraftEvent;
 import com.jaiden.steorra.api.event.PlayerArmorChangeEvent;
 import com.jaiden.steorra.api.event.PlayerHotbarChangeEvent;
 import com.jaiden.steorra.api.event.PlayerItemDropEvent;
+import com.jaiden.steorra.api.item.EnchantmentRegistry;
 import com.jaiden.steorra.api.plugin.PluginScreen;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.core.gameplay.BlockAttachments;
@@ -452,6 +453,13 @@ final class SessionInventory {
     boolean allowInventoryTransaction(BedrockInventory.Transaction transaction,
                                                BuildingInventory before, SurvivalSlots oldSlots,
                                                InventoryTransaction.Result next) {
+        if (session.player.gameMode() != 1) {
+            for (int slot = 0; slot < SurvivalSlots.ARMOR_SIZE; slot++) {
+                var piece = oldSlots.armor().get(slot);
+                if (!piece.equals(next.owned().armor().get(slot))
+                        && EnchantmentRegistry.level(piece, "binding") > 0) return false;
+            }
+        }
         if (session.events() == null) return true;
         var after = next.inventory();
         var newSlots = next.owned();

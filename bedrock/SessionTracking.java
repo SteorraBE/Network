@@ -149,6 +149,12 @@ final class SessionTracking {
         session.transport.execute(() -> {
             if (!session.transport.isClosed() && session.player == collector && session.state() == BedrockSession.State.PLAY) {
                 session.survival.sendExperience(session.player.inputTick());
+                if (collector.takeMendingUpdate()) {
+                    session.inventory.sendBuildingInventory(false);
+                    session.inventory.sendArmorInventory();
+                    session.sendPacket(session.inventory.armorEquipment(), true);
+                    session.publishPlayerState();
+                }
             }
         });
     }

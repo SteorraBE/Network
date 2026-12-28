@@ -92,6 +92,7 @@ final class SessionHazards {
     private void tickHazards() {
         if (session.pendingWorldChange != null) return;
         session.inventory.flushInventoryCorrection();
+        session.survival.updateEquipmentSpeed();
         if (session.inventory.containerKind == SessionInventory.ContainerKind.PLUGIN) session.tracking.refreshStorage();
         tickPortal();
         boolean breathing = BedrockPlayerMovement.breathing(session.player, session.movement.posture);

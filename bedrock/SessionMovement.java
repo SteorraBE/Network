@@ -227,6 +227,9 @@ final class SessionMovement {
         }
         lastPlayerAuthInput = packet;
         boolean onGround = BedrockPlayerMovement.grounded(session.player, packet, nextPosture);
+        boolean stepped = onGround && (!session.player.onGround()
+                || Math.floor(packet.positionX()) != Math.floor(session.player.x())
+                || Math.floor(packet.positionZ()) != Math.floor(session.player.z()));
         posture = nextPosture;
         session.player.updateInput(
                 packet.positionX(),
@@ -239,6 +242,11 @@ final class SessionMovement {
                 packet.inputTick()
         );
         if (session.combat.handleFall(previousY, onGround, packet)) return;
+        if (stepped && session.storage != null && session.canBuild() && session.player.initialized()) {
+            var boots = session.player.survivalSlots().armor().get(3);
+            int frost = EnchantmentRegistry.level(boots, "frost_walker");
+            if (frost > 0) session.storage.frostWalk(session.player, frost);
+        }
         session.combat.descendingSince = !onGround && packet.positionY() < previousY - 0.025F
                 && !packet.hasInputFlag(PlayerAuthInputPacket.FLAG_IN_CLIENT_PREDICTED_IN_VEHICLE)
                 && !packet.hasInputFlag(PlayerAuthInputPacket.FLAG_HANDLED_TELEPORT) ? System.nanoTime() : 0;

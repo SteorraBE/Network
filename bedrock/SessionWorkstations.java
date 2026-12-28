@@ -61,8 +61,15 @@ final class SessionWorkstations {
         var options = new ArrayList<BedrockInventory.EnchantOption>();
         for (int i = 0; i < choices.size(); i++) {
             var choice = choices.get(i);
-            options.add(new BedrockInventory.EnchantOption(choice.required(), VanillaEnchantments.id(choice.key()),
-                    choice.level(), choice.key().replace('_', ' '), nextId + i));
+            var entries = new ArrayList<BedrockInventory.EnchantEntry>();
+            int primary = VanillaEnchantments.id(choice.key());
+            entries.add(new BedrockInventory.EnchantEntry(primary, choice.level()));
+            choice.result().metadata().enchantments().forEach((key, level) -> {
+                int id = VanillaEnchantments.id(key);
+                if (id != primary) entries.add(new BedrockInventory.EnchantEntry(id, level));
+            });
+            options.add(new BedrockInventory.EnchantOption(choice.required(), entries,
+                    choice.key().replace('_', ' '), nextId + i));
         }
         session.sendPacket(new BedrockInventory.EnchantOptions(options), true);
     }
@@ -154,9 +161,10 @@ final class SessionWorkstations {
             for (int i = 0; i < choices.size(); i++) {
                 var option = choices.get(i);
                 if (spent > 0 && option.cost() != spent) continue;
-                if (preview != null && preview.enchantment() == VanillaEnchantments.id(option.key())
-                        && preview.level() == option.level()
-                        || option.result().metadata().equals(result.after().itemData())) {
+                var metadata = option.result().metadata();
+                if (metadata.equals(result.after().itemData()) || preview != null && metadata.enchantments()
+                        .entrySet().stream().anyMatch(e -> VanillaEnchantments.id(e.getKey()) == preview.enchantment()
+                                && e.getValue() == preview.level())) {
                     choice = i;
                     break;
                 }

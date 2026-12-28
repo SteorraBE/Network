@@ -39,7 +39,10 @@ public final class BedrockInventory {
         public ItemStack { if (itemData == null) throw new IllegalArgumentException("Item data cannot be null"); }
     }
 
-    public record EnchantOption(int requiredLevel, int enchantment, int level, String name, int networkId) {}
+    public record EnchantEntry(int id, int level) {}
+    public record EnchantOption(int requiredLevel, List<EnchantEntry> enchants, String name, int networkId) {
+        public EnchantOption { enchants = List.copyOf(enchants); }
+    }
     public record EnchantOptions(List<EnchantOption> options) implements BedrockPacket {
         public EnchantOptions { options = List.copyOf(options); }
         @Override public int packetId() { return BedrockProtocol.PLAYER_ENCHANT_OPTIONS_PACKET; }

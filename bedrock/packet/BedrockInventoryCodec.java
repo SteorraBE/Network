@@ -43,7 +43,8 @@ final class BedrockInventoryCodec {
         BedrockBinary.writeUnsignedVarInt(output, packet.options().size());
         for (var option : packet.options()) {
             output.writeByte(option.requiredLevel()).writeIntLE(0);
-            output.writeByte(1).writeByte(option.enchantment()).writeByte(option.level());
+            BedrockBinary.writeUnsignedVarInt(output, option.enchants().size());
+            for (var enchant : option.enchants()) output.writeByte(enchant.id()).writeByte(enchant.level());
             output.writeByte(0).writeByte(0);
             BedrockBinary.writeString(output, option.name());
             BedrockBinary.writeUnsignedVarInt(output, option.networkId());

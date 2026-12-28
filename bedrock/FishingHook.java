@@ -88,8 +88,7 @@ record FishingHook(Projectile body, int slot, ItemStack rod, int waitTicks, int 
         if (roll < 5 + 2 * luck) {
             if (pick < 25) return ItemBuilder.of("minecraft:bow").damage(180).enchant("minecraft:power", 2).build();
             if (pick < 50) return ItemBuilder.of("minecraft:fishing_rod").damage(25).enchant("minecraft:lure", 2).build();
-            String key = pick < 65 ? "luck_of_the_sea" : pick < 80 ? "unbreaking" : pick < 90 ? "fortune" : "sharpness";
-            return ItemBuilder.of(EquipmentWorkstation.BOOK).enchant("minecraft:" + key, 2).build();
+            return EquipmentWorkstation.fishingBook(pick - 50);
         }
         if (roll >= 90 + 2 * luck) {
             String junk = switch (pick / 20) {

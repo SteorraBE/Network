@@ -2,6 +2,7 @@ package com.jaiden.steorra.core.network.bedrock;
 
 import com.jaiden.steorra.api.event.ItemConsumeEvent;
 import com.jaiden.steorra.api.event.PlayerHealEvent;
+import com.jaiden.steorra.api.item.EnchantmentRegistry;
 import com.jaiden.steorra.api.item.EnchantmentRegistry.DamageKind;
 import com.jaiden.steorra.core.gameplay.ActivePotion;
 import com.jaiden.steorra.core.gameplay.Brewing;
@@ -13,6 +14,7 @@ import com.jaiden.steorra.core.network.bedrock.packet.PlayerExperiencePacket;
 import com.jaiden.steorra.core.player.BuildingHotbar;
 import com.jaiden.steorra.core.player.BuildingInventory;
 import com.jaiden.steorra.core.player.ItemRegistry;
+import com.jaiden.steorra.core.player.PlayerCollision;
 import com.jaiden.steorra.core.player.PlayerHunger;
 import com.jaiden.steorra.core.player.SteorraPlayer;
 
@@ -213,9 +215,44 @@ final class SessionSurvival {
         }
     }
 
+    private float equipmentSpeed = 1F;
+
+    void updateEquipmentSpeed() {
+        float factor = movementMultiplier(session.player, session.movement.posture);
+        if (factor == equipmentSpeed) return;
+        equipmentSpeed = factor;
+        sendVitals(session.player.inputTick(), true);
+    }
+
+    static float movementMultiplier(SteorraPlayer player, BedrockPlayerMovement.Posture posture) {
+        if (player.gameMode() == 6) return 1F;
+        var armor = player.survivalSlots().armor();
+        float factor = 1F;
+        var boots = armor.get(3);
+        var leggings = armor.get(2);
+        if (boots.count() != 0 && !boots.metadata().enchantments().isEmpty()) {
+            int depth = Math.min(3, EnchantmentRegistry.level(boots, "depth_strider"));
+            int soul = Math.min(3, EnchantmentRegistry.level(boots, "soul_speed"));
+            float feet = player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET;
+            if (depth > 0 && PlayerCollision.inWater(
+                    player.world(), player.x(), feet + 0.1, player.z())) factor += depth * (player.onGround() ? 0.2F : 0.1F);
+            int floor = (int) Math.floor(feet - 0.01);
+            if (soul > 0 && player.onGround() && floor >= player.world().settings().minY()
+                    && floor <= player.world().settings().maxY()) {
+                String block = player.world().blockState((int) Math.floor(player.x()), floor,
+                        (int) Math.floor(player.z())).identifier();
+                if (block.equals("minecraft:soul_sand") || block.equals("minecraft:soul_soil"))
+                    factor += 0.3F + soul * 0.105F;
+            }
+        }
+        if (posture == BedrockPlayerMovement.Posture.CROUCHING)
+            factor *= 1F + 0.5F * Math.min(3, EnchantmentRegistry.level(leggings, "swift_sneak"));
+        return factor;
+    }
+
     void sendVitals(long tick, boolean includeMovement) {
         session.sendPacket(new PlayerAttributesPacket(session.player.entityRuntimeId(), tick, session.player.health(), session.player.hunger(), includeMovement,
-                (0.1F + 0.02F * effectLevel(SplashPotion.SWIFTNESS))
+                equipmentSpeed * (0.1F + 0.02F * effectLevel(SplashPotion.SWIFTNESS))
                         * (1F - 0.15F * effectLevel(SplashPotion.SLOWNESS))),
                 true);
         if (includeMovement) sendExperience(tick);
