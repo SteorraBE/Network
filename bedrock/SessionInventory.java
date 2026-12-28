@@ -212,7 +212,7 @@ final class SessionInventory {
     private List<BedrockInventory.ItemStack> catalogue = List.of();
 
     void sendCreativeCatalogue() {
-        catalogue = List.copyOf(BedrockItems.catalogue(session.currentWorld, session.blockRuntimeIds));
+        catalogue = List.copyOf(BedrockItems.catalogue(session.player.world(), session.blockRuntimeIds));
         session.sendPacket(new BedrockInventory.CreativeContent(catalogue), true);
     }
 
