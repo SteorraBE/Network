@@ -235,7 +235,7 @@ final class SessionCombat {
     }
 
     private void igniteOnHit(int duration) {
-        if (duration <= 0 || session.survival.effects.containsKey(SplashPotion.FIRE_RESISTANCE)
+        if (duration <= 0 || session.survival.effectLevel(SplashPotion.FIRE_RESISTANCE) > 0
                 || PlayerCollision.heatContact(session.currentWorld, session.player.x(), session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET,
                 session.player.z(), session.movement.posture.height()) == HeatContact.WATER) return;
         if (session.hazards.burnTicks == 0) session.hazards.heatCooldown = SessionHazards.BURN_DAMAGE_INTERVAL;
@@ -326,8 +326,12 @@ final class SessionCombat {
     }
 
     private int allowedPvPDamage(SteorraPlayer attacker, int damage, boolean projectile) {
+        return allowedPvPDamage(attacker, damage, projectile, false);
+    }
+
+    private int allowedPvPDamage(SteorraPlayer attacker, int damage, boolean projectile, boolean reflected) {
         if (session.events() == null || damage <= 0) return damage;
-        var event = new PlayerPvPDamageEvent(attacker, session.player, session.currentWorld, damage, projectile);
+        var event = new PlayerPvPDamageEvent(attacker, session.player, session.currentWorld, damage, projectile, null, reflected);
         session.events().call(event);
         return event.isCancelled() ? 0 : event.damage();
     }
@@ -353,7 +357,7 @@ final class SessionCombat {
             if (session.transport.isClosed() || !session.buildingReady() || session.player != expected || session.currentWorld != world
                     || !session.player.alive() || !session.player.takesSurvivalDamage() || !pvpEnabled()
                     || defender.closed() || defender.world() != world) return;
-            int allowed = allowedPvPDamage(defender, amount, false);
+            int allowed = allowedPvPDamage(defender, amount, false, true);
             damagePlayer(allowed, " was killed by thorns.", session.player.inputTick(), DamageKind.THORNS, defender);
         });
     }
@@ -383,6 +387,9 @@ final class SessionCombat {
         int protection = kind.usesArmor() ? equipped.protection() : 0;
         int reduced = Math.max(1, (int) ((long) amount * (25 - protection) / 25));
         int damage = EnchantmentRegistry.global().damageTaken(equipped.armor(), cause, reduced, kind);
+        int resistance = victim.temporaryEffects().level(com.jaiden.steorra.api.player.TemporaryEffects.Type.RESISTANCE);
+        if (damage > 0 && resistance > 0 && kind != DamageKind.VOID && kind != DamageKind.STARVATION)
+            damage = Math.max(1, Math.round(damage * (1 - 0.2f * resistance)));
         if (damage <= 0) return false;
         int thorns = (attacker != null || mobId != 0) && (kind == DamageKind.MELEE || kind == DamageKind.PROJECTILE)
                 ? triggeredThorns(equipped) : -1;
@@ -400,7 +407,7 @@ final class SessionCombat {
         }
         session.player.exert(0.1F);
         if (attacker != null && session.events() != null)
-            session.events().call(new PlayerPvPHitEvent(attacker, session.player, kind == DamageKind.PROJECTILE || kind == DamageKind.MAGIC));
+            session.events().call(new PlayerPvPHitEvent(attacker, session.player, kind == DamageKind.PROJECTILE || kind == DamageKind.MAGIC, kind == DamageKind.PROJECTILE));
         if (thorns >= 0 && session.playerTracker != null) {
             int reflected = 1 + combatRandom.nextInt(4);
             if (mobId != 0) {

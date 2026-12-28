@@ -24,9 +24,12 @@ import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.MovePlayerPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActorDataPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerListPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.LevelSoundEventPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerSkinPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.TextPacket;
 import com.jaiden.steorra.core.player.SteorraPlayer;
+import com.jaiden.steorra.api.event.PlayerLocation;
+import com.jaiden.steorra.api.event.PlayerTeleportEvent;
 import com.jaiden.steorra.core.player.BuildingInventory.Stack;
 import com.jaiden.steorra.api.item.EnchantmentRegistry;
 import com.jaiden.steorra.core.player.ItemRegistry;
@@ -104,6 +107,23 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         return true;
     }
 
+    public synchronized boolean launchProjectile(SteorraPlayer owner, String model, float speed,
+                                                 java.util.function.LongPredicate commit) {
+        if (!Set.of("minecraft:egg", "minecraft:snowball", "minecraft:fishing_hook").contains(model)
+                || !Float.isFinite(speed) || speed <= 0 || speed > 4 || projectiles.size() >= MAX_ACTIVE_PROJECTILES
+                || !owner.initialized() || owner.closed() || !owner.alive()) return false;
+        double heading = Math.toRadians(owner.yaw()), elevation = Math.toRadians(owner.pitch());
+        float horizontal = (float) (speed * Math.cos(elevation));
+        long id = nextProjectileId++;
+        var shot = new Projectile(id, owner.world(), owner.entityRuntimeId(), owner.x(), owner.y() - 0.1F, owner.z(),
+                (float) -Math.sin(heading) * horizontal, (float) (-Math.sin(elevation) * speed),
+                (float) Math.cos(heading) * horizontal, 0, 0, null, 0, 0, false, model);
+        if (!commit.test(id)) return false;
+        projectiles.put(id, shot);
+        refreshMobViews();
+        return true;
+    }
+
     synchronized List<Projectile> projectiles() { return List.copyOf(projectiles.values()); }
 
     synchronized List<FishingHook> hooks() { return List.copyOf(hooks.values()); }
@@ -175,7 +195,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
             float gravity = shot.pearl() ? 0.03F : 0.05F;
             updated.put(shot.id(), new Projectile(shot.id(), shot.world(), shot.ownerId(), trace.x(1), trace.y(1), trace.z(1),
                     shot.velocityX() * drag, shot.velocityY() * drag - gravity, shot.velocityZ() * drag,
-                    shot.damage(), shot.age() + 1, shot.potion(), shot.epoch(), shot.punch(), shot.flame() && !wet));
+                    shot.damage(), shot.age() + 1, shot.potion(), shot.epoch(), shot.punch(), shot.flame() && !wet, shot.model()));
         }
         projectiles.clear();
         projectiles.putAll(updated);
@@ -185,15 +205,20 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
     private boolean resolveImpact(Projectile shot, ProjectileTrace trace) {
         for (var hit : trace.orderedHits()) {
             if (trace.outside(hit.time())) break;
-            if (!allowProjectileHit(shot, hit.position(), hit.target())) continue;
+            if (!allowProjectileHit(shot, hit.position(), hit.target())) {
+                if (shot.model() != null) return true;
+                continue;
+            }
+            if (shot.model() != null) return true;
             if (!shot.arrow()) {
                 double t = hit.target() == 0 ? Math.max(0, hit.time() - 0.001) : hit.time();
                 impact(shot, trace.x(t), trace.y(t), trace.z(t), hit.target());
             } else if (hit.mob()) {
+                var owner = shooter(shot.world(), shot.ownerId());
+                var archer = owner == null ? null : owner.player;
                 var hitMob = mobs.hurt(new SpawnPoint(shot.world(), shot.x(), shot.y(), shot.z()),
-                        hit.target(), System.nanoTime(), shot.damage(), ignored -> true);
+                        hit.target(), System.nanoTime(), shot.damage(), ignored -> true, archer == null ? null : archer.uniqueId());
                 if (hitMob.isPresent() && hitMob.get().health() == 0) {
-                    var owner = shooter(shot.world(), shot.ownerId());
                     if (owner != null) owner.scheduleMobExperience(hitMob.get());
                 }
             } else if (hit.target() != 0) {
@@ -227,15 +252,152 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
     }
 
     record Projectile(long id, World world, long ownerId, float x, float y, float z,
-                 float velocityX, float velocityY, float velocityZ, int damage, int age, SplashPotion potion, long epoch, int punch, boolean flame) {
+                 float velocityX, float velocityY, float velocityZ, int damage, int age, SplashPotion potion, long epoch, int punch, boolean flame, String model) {
+        Projectile(long id, World world, long ownerId, float x, float y, float z,
+                   float vx, float vy, float vz, int damage, int age, SplashPotion potion, long epoch, int punch, boolean flame) {
+            this(id, world, ownerId, x, y, z, vx, vy, vz, damage, age, potion, epoch, punch, flame, null);
+        }
         boolean arrow() { return damage > 0; }
-        boolean pearl() { return !arrow() && potion == null; }
+        boolean pearl() { return model == null && !arrow() && potion == null; }
         String actor() {
+            if (model != null) return model;
             return arrow() ? "minecraft:arrow" : pearl() ? "minecraft:ender_pearl" : "minecraft:splash_potion";
         }
     }
 
-    void signChanged(World world, BlockPosition pos) {
+    private final java.util.concurrent.atomic.AtomicLong effectId = new java.util.concurrent.atomic.AtomicLong(1L << 48);
+
+    public void showLightning(World world, BlockPosition pos) {
+        long id = effectId.getAndIncrement();
+        var bolt = new com.jaiden.steorra.core.network.bedrock.packet.AddActorPacket(id, "minecraft:lightning_bolt",
+                pos.x() + 0.5f, pos.y(), pos.z() + 0.5f, 0, 0, 0, 1, 1, false, false);
+        players.forEach((session, viewer) -> {
+            if (viewer.world() != world || Math.abs(viewer.position().x() - pos.x()) > 96
+                    || Math.abs(viewer.position().z() - pos.z()) > 96) return;
+            session.transport.execute(() -> {
+                if (session.transport.isClosed() || session.currentWorld != world || !session.chunks.isWatching(pos)) return;
+                session.sendPacket(bolt, true);
+                CompletableFuture.delayedExecutor(600, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                    if (!session.transport.isClosed()) session.transport.execute(() -> {
+                        if (!session.transport.isClosed() && session.currentWorld == world)
+                            session.sendPacket(new com.jaiden.steorra.core.network.bedrock.packet.RemoveActorPacket(id), true);
+                    });
+                });
+            });
+        });
+    }
+
+    public void playItemBreakSound(SteorraPlayer player) {
+        findSession(player.uniqueId()).ifPresent(session -> session.transport.execute(() -> {
+            if (!session.canTravel(player)) return;
+            var pos = new LevelSoundEventPacket.Position(player.x(), player.y(), player.z());
+            var sound = new LevelSoundEventPacket("break", pos, -1, "minecraft:player", false, false,
+                    player.entityUniqueId(), null);
+            session.sendPacket(sound, true);
+            relayVisible(session, sound);
+        }));
+    }
+
+    public void applyMotion(SteorraPlayer player, float x, float y, float z) {
+        if (!Float.isFinite(x + y + z) || x*x + y*y + z*z > 16) throw new IllegalArgumentException("Invalid motion");
+        var world = player.world();
+        findSession(player.uniqueId()).ifPresent(session -> session.transport.execute(() -> {
+            if (!session.canTravel(player) || session.currentWorld != world || session.movement.awaitingTeleport) return;
+            session.sendPacket(new com.jaiden.steorra.core.network.bedrock.packet.SetActorMotionPacket(
+                    player.entityRuntimeId(), x, y, z, player.inputTick()), true);
+        }));
+    }
+
+    public boolean exchangePositions(SteorraPlayer a, SteorraPlayer b) {
+        if (a == b || a.world() != b.world()) return false;
+        var first = sessions.get(a.uniqueId());
+        var second = sessions.get(b.uniqueId());
+        if (first == null || second == null || !first.canTravel(a) || !second.canTravel(b)
+                || first.movement.awaitingTeleport || second.movement.awaitingTeleport) return false;
+        var from = location(a);
+        var to = location(b);
+        if (!safe(from) || !safe(to)) return false;
+        var left = new PlayerLocation(to.world(), to.x(), to.y(), to.z(), from.yaw(), from.pitch());
+        var right = new PlayerLocation(from.world(), from.x(), from.y(), from.z(), to.yaw(), to.pitch());
+        if (eventBus != null) {
+            var one = new PlayerTeleportEvent(a, from, left);
+            var two = new PlayerTeleportEvent(b, to, right);
+            eventBus.call(one);
+            if (one.isCancelled()) return false;
+            eventBus.call(two);
+            if (two.isCancelled()) return false;
+        }
+        boolean order = a.entityRuntimeId() < b.entityRuntimeId();
+        synchronized (order ? a : b) {
+            synchronized (order ? b : a) {
+                if (!first.canTravel(a) || !second.canTravel(b) || !location(a).equals(from)
+                        || !location(b).equals(to) || !safe(left) || !safe(right)) return false;
+                a.updateInput(left.x(), left.y(), left.z(), left.pitch(), left.yaw(), left.yaw(), true, a.inputTick());
+                b.updateInput(right.x(), right.y(), right.z(), right.pitch(), right.yaw(), right.yaw(), true, b.inputTick());
+            }
+        }
+        first.finishExchange(a, left);
+        second.finishExchange(b, right);
+        return true;
+    }
+
+    private static PlayerLocation location(SteorraPlayer player) {
+        return new PlayerLocation(player.world(), player.x(), player.y(), player.z(), player.yaw(), player.pitch());
+    }
+
+    private static boolean safe(PlayerLocation pos) {
+        return pos.world().rules().containsPlayer(pos.x(), pos.z()) && PlayerCollision.safeStanding(
+                pos.world(), pos.x(), pos.y() - BedrockProtocol.PLAYER_POSITION_OFFSET, pos.z());
+    }
+
+    public void rotate(SteorraPlayer player, float degrees) {
+        if (!Float.isFinite(degrees)) throw new IllegalArgumentException("Invalid rotation");
+        var world = player.world();
+        findSession(player.uniqueId()).ifPresent(session -> session.transport.execute(() -> {
+            if (!session.canTravel(player) || session.currentWorld != world) return;
+            float yaw = (player.yaw() + degrees) % 360;
+            player.updateInput(player.x(), player.y(), player.z(), player.pitch(), yaw, yaw, player.onGround(), player.inputTick());
+            session.movement.sendTeleport(player.inputTick());
+            session.publishPlayerState();
+        }));
+    }
+
+    public void refreshInventory(SteorraPlayer player) {
+        findSession(player.uniqueId()).ifPresent(session -> session.transport.execute(() -> {
+            if (!session.canTravel(player) || !session.buildingReady()) return;
+            session.inventory.sendBuildingInventory(false);
+            session.inventory.sendArmorInventory();
+            session.sendPacket(session.inventory.armorEquipment(), true);
+            session.publishPlayerState();
+        }));
+    }
+
+    public void previewBlocks(SteorraPlayer player, World world, List<BlockPosition> positions, int stateId, int millis) {
+        if (positions.size() > 64 || millis < 1 || millis > 5000) throw new IllegalArgumentException("Invalid block preview");
+        var blocks = List.copyOf(positions);
+        world.blockStates().state(stateId);
+        findSession(player.uniqueId()).ifPresent(session -> session.transport.execute(() -> {
+            if (!session.canTravel(player) || session.currentWorld != world) return;
+            var shown = new java.util.ArrayList<BlockPosition>();
+            for (var pos : blocks) {
+                if (pos.y() < world.settings().minY() || pos.y() > world.settings().maxY()
+                        || !session.chunks.isWatching(pos) || world.loadedChunk(pos.x() >> 4, pos.z() >> 4).isEmpty()
+                        || !"minecraft:air".equals(world.blockState(pos.x(), pos.y(), pos.z()).identifier())) continue;
+                session.chunks.sendAuthoritativeBlock(pos, stateId);
+                shown.add(pos);
+            }
+            if (shown.isEmpty()) return;
+            CompletableFuture.delayedExecutor(millis, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                if (session.transport.isClosed()) return;
+                session.transport.execute(() -> {
+                    if (session.transport.isClosed() || session.currentWorld != world || world.closed()) return;
+                    for (var pos : shown) if (session.chunks.isWatching(pos)) session.chunks.sendAuthoritativeBlock(pos);
+                });
+            });
+        }));
+    }
+
+    public void signChanged(World world, BlockPosition pos) {
         players.forEach((session, viewer) -> {
             if (viewer.world() == world) session.scheduleSignUpdate(world, pos);
         });
@@ -502,7 +664,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
 
     private Optional<MobManager.Mob> damageMob(Snapshot attacker, long runtimeId, long now, BuildingStorage storage,
                                                 Stack weapon, int damage, java.util.function.Predicate<MobManager.Mob> canHit) {
-        var damaged = mobs.hurt(attacker.spawnPoint(), runtimeId, now, damage, canHit);
+        var damaged = mobs.hurt(attacker.spawnPoint(), runtimeId, now, damage, canHit, attacker.entry().uuid());
         if (damaged.isEmpty()) return damaged;
         var cow = damaged.get();
         if (!cow.custom() && cow.health() == 0 && !cow.baby() && storage != null && storage.world() == cow.world()) {

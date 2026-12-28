@@ -122,7 +122,7 @@ final class SessionHazards {
                 session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET, session.player.z(), session.movement.posture.height());
         if (hazard == ContactHazard.NONE) return false;
         boolean magma = hazard == ContactHazard.MAGMA;
-        if (magma && (session.movement.posture == Posture.CROUCHING || session.survival.effects.containsKey(SplashPotion.FIRE_RESISTANCE)
+        if (magma && (session.movement.posture == Posture.CROUCHING || session.survival.effectLevel(SplashPotion.FIRE_RESISTANCE) > 0
                 || EnchantmentRegistry.level(session.player.survivalSlots().armor().get(3), "frost_walker") > 0)) return false;
         contactCooldown = 10;
         session.survival.setEating(null);
@@ -138,7 +138,7 @@ final class SessionHazards {
     }
 
     private boolean tickHeat(long tick) {
-        if (!session.player.takesSurvivalDamage() || session.survival.effects.containsKey(SplashPotion.FIRE_RESISTANCE)) {
+        if (!session.player.takesSurvivalDamage() || session.survival.effectLevel(SplashPotion.FIRE_RESISTANCE) > 0) {
             burnTicks = 0;
             heatCooldown = 0;
             return false;

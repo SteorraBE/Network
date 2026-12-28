@@ -259,7 +259,8 @@ final class BedrockInventoryCodec {
         int name = switch (packet.slot()) {
             case 1, 2 -> packet.slot() - 1;
             case 14, 15 -> packet.slot() + 8;
-            default -> BedrockInventory.CURSOR_CONTAINER;
+            default -> packet.slot() >= BedrockInventory.HAND_GRID && packet.slot() < BedrockInventory.TABLE_GRID + 9
+                    ? BedrockInventory.CRAFTING_INPUT_CONTAINER : BedrockInventory.CURSOR_CONTAINER;
         };
         return slot(BedrockInventory.UI_WINDOW, packet.slot(), name, packet.item());
     }

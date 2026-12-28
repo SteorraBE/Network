@@ -44,7 +44,7 @@ final class SessionStacks {
         }
         return switch (slot.container()) {
             case 12, 29 -> i < BuildingInventory.SIZE ? i : -1;
-            case 13 -> {
+            case BedrockInventory.CRAFTING_INPUT_CONTAINER -> {
                 int width = session.inventory.craftingGridWidth();
                 int first = width == 2 ? BedrockInventory.HAND_GRID : BedrockInventory.TABLE_GRID;
                 yield i >= first && i < first + width * width ? GRID + i - first : -1;

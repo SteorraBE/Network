@@ -188,7 +188,15 @@ final class SessionBuilding {
                 return;
             }
             if (BlockAttachments.sign(identifier)) {
-                if (session.canBuild() && allowInteract(clicked, clickedState)) session.forms.openSign(clicked);
+                if (use.hand() != BedrockInventory.ItemUse.MAIN_HAND || use.slot() != session.player.selectedSlot()
+                        || session.movement.awaitingTeleport || session.inventory.hasOpenWindow()) return;
+                var before = session.player.inventory();
+                boolean allowed = allowInteract(clicked, clickedState);
+                if (session.player.inventory() != before) {
+                    session.inventory.sendBuildingInventory(false);
+                    session.publishPlayerState();
+                }
+                if (allowed && session.canBuild()) session.forms.openSign(clicked);
                 return;
             }
             if (BlockAttachments.toggleable(identifier)) {

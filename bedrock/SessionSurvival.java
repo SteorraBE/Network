@@ -1,6 +1,8 @@
 package com.jaiden.steorra.core.network.bedrock;
 
 import com.jaiden.steorra.api.event.ItemConsumeEvent;
+import com.jaiden.steorra.api.player.TemporaryEffects.Type;
+import com.jaiden.steorra.api.event.ItemConsumedEvent;
 import com.jaiden.steorra.api.event.PlayerHealEvent;
 import com.jaiden.steorra.api.item.EnchantmentRegistry;
 import com.jaiden.steorra.api.item.EnchantmentRegistry.DamageKind;
@@ -30,6 +32,8 @@ final class SessionSurvival {
     private Eating eating;
     private long nextNutritionNanos;
     private int regenerationTicks;
+    private Map<Type, Integer> applied = Map.of();
+    private int refreshTicks;
     private int poisonTicks;
     final Map<SplashPotion, ActivePotion> effects = new java.util.EnumMap<>(SplashPotion.class);
 
@@ -46,7 +50,9 @@ final class SessionSurvival {
 
     int effectLevel(SplashPotion family) {
         var active = effects.get(family);
-        return active == null ? 0 : active.visible().amplifier + 1;
+        int level = active == null ? 0 : active.visible().amplifier + 1;
+        var type = Type.of(family);
+        return type == null || session.player == null ? level : Math.max(level, session.player.temporaryEffects().level(type));
     }
 
     void restoreEffects() {
@@ -59,10 +65,14 @@ final class SessionSurvival {
 
     void syncEffects() {
         for (var active : effects.values()) sendEffect(active.visible(), MobEffectPacket.ADD, active.remaining());
+        applied = Map.of();
+        syncTemporary();
     }
 
     void clearEffects() {
+        session.player.temporaryEffects().clear();
         effects.clear();
+        syncTemporary();
         session.player.captureEffects(effects.values());
     }
 
@@ -80,15 +90,46 @@ final class SessionSurvival {
         sendEffect(active.visible(), added ? MobEffectPacket.ADD : MobEffectPacket.UPDATE, ticks);
     }
 
+    private void syncTemporary() {
+        var next = session.player.temporaryEffects().levels();
+        boolean refresh = ++refreshTicks >= 100;
+        if (next == applied && (!refresh || next.isEmpty())) return;
+        refreshTicks = 0;
+        for (var type : Type.values()) {
+            int old = applied.getOrDefault(type, 0);
+            int level = next.getOrDefault(type, 0);
+            if (level == old && (!refresh || level == 0)) continue;
+            var normal = type.family == null ? null : effects.get(type.family);
+            if (normal != null && normal.visible().amplifier + 1 >= level) {
+                sendEffect(normal.visible(), MobEffectPacket.UPDATE, normal.remaining());
+            } else {
+                sendTemporary(type, level, level == 0 ? MobEffectPacket.REMOVE
+                        : old == 0 && normal == null ? MobEffectPacket.ADD : MobEffectPacket.UPDATE);
+            }
+            if (level != old) {
+                if (type == Type.SPEED) sendVitals(session.player.inputTick(), true);
+                if (type == Type.FIRE_RESISTANCE && level > 0) session.hazards.burnTicks = 0;
+                if (type == Type.STRENGTH) session.publishPlayerState();
+            }
+        }
+        applied = next;
+    }
+
+    private void sendTemporary(Type type, int level, int operation) {
+        session.sendPacket(new MobEffectPacket(session.player.entityRuntimeId(), operation, type.id,
+                Math.max(0, level - 1), level == 0 ? 0 : 400, session.player.inputTick()), true);
+    }
+
     void tickEffects() {
+        syncTemporary();
+        int regen = effectLevel(SplashPotion.REGENERATION);
+        if (regen > 0 && ++regenerationTicks % (50 >> (regen - 1)) == 0 && session.player.heal(1))
+            sendVitals(session.player.inputTick(), false);
         if (effects.isEmpty()) return;
         boolean poison = false;
         for (var it = effects.values().iterator(); it.hasNext();) {
             var active = it.next();
             var potion = active.visible();
-            if (potion.family() == SplashPotion.REGENERATION
-                    && ++regenerationTicks % (50 >> potion.amplifier) == 0 && session.player.heal(1))
-                sendVitals(session.player.inputTick(), false);
             if (potion.family() == SplashPotion.POISON)
                 poison = ++poisonTicks % (25 >> potion.amplifier) == 0;
             active.tick();
@@ -105,6 +146,14 @@ final class SessionSurvival {
     }
 
     private void sendEffect(SplashPotion potion, int operation, int ticks) {
+        var type = Type.of(potion.family());
+        int level = type == null ? 0 : session.player.temporaryEffects().level(type);
+        if (level > 0 && (operation == MobEffectPacket.REMOVE || level > potion.amplifier + 1)) {
+            sendTemporary(type, level, operation == MobEffectPacket.ADD && !applied.containsKey(type)
+                    ? MobEffectPacket.ADD : MobEffectPacket.UPDATE);
+            return;
+        }
+        if (operation == MobEffectPacket.ADD && type != null && applied.containsKey(type)) operation = MobEffectPacket.UPDATE;
         session.sendPacket(new MobEffectPacket(session.player.entityRuntimeId(), operation, potion.effect,
                 potion.amplifier, ticks, session.player.inputTick()), true);
         if (potion.family() == SplashPotion.SWIFTNESS || potion.family() == SplashPotion.SLOWNESS)
@@ -124,7 +173,7 @@ final class SessionSurvival {
         if (drink) {
             int id = Brewing.variant(held.metadata());
             if (id < 0 || id != use.item().metadata() || !held.equals(Brewing.drink(id))) return;
-        } else if (!material.edible() || session.player.hunger().food() == PlayerHunger.MAX_FOOD) return;
+        } else if (!material.edible() || (!material.alwaysEdible() && session.player.hunger().food() == PlayerHunger.MAX_FOOD)) return;
         if (eating == null || eating.slot() != slot || !eating.stack().sameKind(held)
                 || now - eating.started() > FOOD_USE_TIMEOUT) {
             setEating(new Eating(slot, held, now));
@@ -147,6 +196,7 @@ final class SessionSurvival {
             var bottle = new BuildingInventory.Stack(ItemRegistry.materialIndex(Brewing.BOTTLE), 1);
             if (inventory.selectedSlot() != slot || !held.equals(inventory.held())
                     || !session.player.commitWorkstation(inventory, inventory.contents().withSlot(slot, bottle), 0)) return;
+            if (session.events() != null) session.events().call(new ItemConsumedEvent(session.player, held.withCount(1)));
             session.sendPacket(new BedrockInventory.FinishedEating(material.itemId()), true);
             session.inventory.sendBuildingInventory(false);
             session.publishPlayerState();
@@ -162,6 +212,12 @@ final class SessionSurvival {
             return;
         }
         if (session.player.eatSelectedFood(slot, material.itemId())) {
+            if (session.events() != null) session.events().call(new ItemConsumedEvent(session.player, held.withCount(1)));
+            if (material.alwaysEdible()) {
+                boolean enchanted = material.identifier().equals("minecraft:enchanted_golden_apple");
+                extendEffect(SplashPotion.REGENERATION_II, enchanted ? 400 : 100);
+                if (enchanted) extendEffect(SplashPotion.FIRE_RESISTANCE, 6000);
+            }
             session.sendPacket(new BedrockInventory.FinishedEating(material.itemId()), true);
             session.inventory.sendBuildingInventory(false);
             sendVitals(session.player.inputTick(), false);

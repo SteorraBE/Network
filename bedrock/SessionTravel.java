@@ -3,6 +3,8 @@ package com.jaiden.steorra.core.network.bedrock;
 import com.jaiden.steorra.api.event.BlockPlaceCompleteEvent;
 import com.jaiden.steorra.api.event.PlayerBlockPlaceEvent;
 import com.jaiden.steorra.api.event.PlayerWorldChangeEvent;
+import com.jaiden.steorra.api.event.PlayerLocation;
+import com.jaiden.steorra.api.event.PlayerTeleportEvent;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.core.network.bedrock.packet.ChangeDimensionPacket;
@@ -98,7 +100,7 @@ final class SessionTravel {
         }
         try {
             if (session.events() != null) {
-                var event = new PlayerWorldChangeEvent(trip.actor, trip.source, trip.target);
+                var event = new PlayerWorldChangeEvent(trip.actor, trip.source, trip.target, trip.origin != null);
                 session.events().call(event);
                 if (event.isCancelled() || !valid(trip)) {
                     complete(trip, false);
@@ -216,9 +218,22 @@ final class SessionTravel {
         if (trip != null && session.pendingWorldChange != null) commit(trip);
     }
 
+    private boolean allowLanding(Trip trip) {
+        var bus = session.events();
+        if (bus == null) return true;
+        var player = trip.actor;
+        var feet = trip.landing;
+        var from = new PlayerLocation(trip.source, player.x(), player.y(), player.z(), player.yaw(), player.pitch());
+        var to = new PlayerLocation(trip.target, feet.x() + 0.5F, feet.y() + BedrockProtocol.PLAYER_POSITION_OFFSET,
+                feet.z() + 0.5F, player.yaw(), player.pitch());
+        var event = new PlayerTeleportEvent(player, from, to);
+        bus.call(event);
+        return !event.isCancelled() && valid(trip);
+    }
+
     private void commit(Trip trip) {
         try {
-            if (!valid(trip) || !trip.actor.tryMoveToWorld(trip.target, trip.landing, session.movement.lastPlayerInputTick)) {
+            if (!valid(trip) || !allowLanding(trip) || !trip.actor.tryMoveToWorld(trip.target, trip.landing, session.movement.lastPlayerInputTick)) {
                 cancel(trip);
                 return;
             }

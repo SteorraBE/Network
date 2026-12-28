@@ -278,7 +278,6 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 if (packetLength <= 0 || packetLength > MAX_PACKET_SIZE || packetLength > buffer.readableBytes()) {
                     throw new IllegalArgumentException("Invalid Bedrock packet length " + packetLength);
                 }
-                if (!packets.take(1, System.nanoTime())) throw new IllegalArgumentException("Packet rate limit");
                 handleGamePacket(buffer.readSlice(packetLength));
             }
         } finally {
@@ -287,11 +286,33 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private int lastJoinPacket;
+    private final short[] recentPackets = new short[128];
+    private int packetIndex;
+    private int sampleSize;
+
+    private String packetLimitMessage(int rejected) {
+        int[] counts = new int[BedrockProtocol.PACKET_ID_MASK + 1];
+        for (int i = 0; i < sampleSize; i++) counts[recentPackets[i]]++;
+        var message = new StringBuilder("Packet rate limit (rejected 0x")
+                .append(Integer.toHexString(rejected)).append(", top IDs in last ").append(sampleSize);
+        for (int rank = 0; rank < 4; rank++) {
+            int top = 0;
+            for (int i = 1; i < counts.length; i++) if (counts[i] > counts[top]) top = i;
+            if (counts[top] == 0) break;
+            message.append(", 0x").append(Integer.toHexString(top)).append('=').append(counts[top]);
+            counts[top] = 0;
+        }
+        return message.append(')').toString();
+    }
 
     private void handleGamePacket(ByteBuf packet) {
         int header = BedrockBinary.readUnsignedVarInt(packet);
         if ((header & ~0x3fff) != 0) throw new IllegalArgumentException("Invalid packet header");
         int packetId = header & BedrockProtocol.PACKET_ID_MASK;
+        if (!packets.take(1, System.nanoTime())) throw new IllegalArgumentException(packetLimitMessage(packetId));
+        recentPackets[packetIndex] = (short) packetId;
+        packetIndex = (packetIndex + 1) % recentPackets.length;
+        if (sampleSize < recentPackets.length) sampleSize++;
         if (player == null || !player.initialized()) lastJoinPacket = packetId;
         int senderSubClient = (header >>> 10) & 0x03;
         int targetSubClient = (header >>> 12) & 0x03;
@@ -985,19 +1006,17 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             building.blockBreakProcessor.reset(currentWorld);
             combat.fallTracker.reset();
             survival.resetNutritionTimer();
+            inventory.selectScreenOptions(player.gameMode(), mode);
             player.setCommandGameMode(mode);
             client.resetFlight();
             if (!player.takesSurvivalDamage()) {
                 hazards.clearFire();
             }
+            sendPacket(new SetPlayerGameTypePacket(player.gameMode()), true);
             sendCurrentGameMode();
-            if (player.takesSurvivalDamage()) survival.sendVitals(player.inputTick(), true);
-            if (mode == 1 && player.initialized()) {
-                inventory.sendCreativeCatalogue();
-            }
-            inventory.sendBuildingInventory(true);
-            inventory.sendArmorInventory();
-            inventory.sendCursor(player.activeInventory());
+            survival.sendVitals(player.inputTick(), true);
+            if (mode == 1 && inventory.catalogue().isEmpty()) inventory.sendCreativeCatalogue();
+            inventory.sendInventoryBootstrap();
             movement.updatePlayerActorData(false, BedrockPlayerMovement.breathing(player, movement.posture));
             publishPlayerState();
             result.accept(true);
@@ -1035,6 +1054,15 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             } catch (RuntimeException error) {
                 result.completeExceptionally(error);
             }
+        });
+    }
+
+    void finishExchange(SteorraPlayer actor, PlayerLocation destination) {
+        transport.execute(() -> {
+            if (!canTravel(actor) || currentWorld != destination.world()) return;
+            inventory.closeActiveInventory();
+            moveToDestination(actor.inputTick(), false, destination);
+            publishPlayerState();
         });
     }
 

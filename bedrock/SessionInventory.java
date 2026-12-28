@@ -52,7 +52,15 @@ final class SessionInventory {
 
     BedrockInventory.FurnaceOptions furnaceOptions;
     BedrockInventory.ScreenOptions options = new BedrockInventory.ScreenOptions();
+    private BedrockInventory.ScreenOptions otherOptions = new BedrockInventory.ScreenOptions();
     private final NetworkPolicy.Bucket picks = new NetworkPolicy.Bucket(8, 1);
+
+    void selectScreenOptions(int previous, int next) {
+        if ((previous == 1) == (next == 1)) return;
+        var saved = options;
+        options = otherOptions;
+        otherOptions = saved;
+    }
 
     void handleInteract(InteractPacket packet) {
         if (session.state() != BedrockSession.State.PLAY) {
@@ -234,7 +242,7 @@ final class SessionInventory {
     }
 
     void sendCatalogues() {
-        if (session.player.gameMode() == 1) sendCreativeCatalogue();
+        sendCreativeCatalogue();
         for (byte[] batch : BedrockItems.craftingBatches(session.player.world(), session.blockRuntimeIds)) {
             if (session.transport.isClosed()) return;
             session.sendBatch(batch);

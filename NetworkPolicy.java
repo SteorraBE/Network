@@ -14,7 +14,7 @@ public final class NetworkPolicy {
     private final Map<InetAddress, Source> sources = new LinkedHashMap<>(128, 0.75f, true);
     private final Set<UUID> active = new HashSet<>();
     private final LinkedHashMap<UUID, Long> waiting = new LinkedHashMap<>();
-    private final int capacity, queueSize, packets, datagrams, connections;
+    private final int capacity, queueSize, packets, packetBurstSeconds, datagrams, connections;
     private final long queueNanos;
     private final com.jaiden.steorra.core.admin.AccessRules access;
     public com.jaiden.steorra.core.admin.AccessRules access() { return access; }
@@ -28,6 +28,7 @@ public final class NetworkPolicy {
         queueSize = number(config, "login-queue-size", 32, 0, 1024);
         queueNanos = number(config, "queue-timeout-seconds", 15, 1, 120) * 1_000_000_000L;
         packets = number(config, "packets-per-second", 300, 30, 10000);
+        packetBurstSeconds = number(config, "packet-burst-seconds", 1, 1, 3);
         datagrams = number(config, "datagrams-per-ip-second", 2000, 100, 100000);
         connections = number(config, "connections-per-ip-minute", 30, 1, 10000);
         int perBucket = number(config, "offline-packets-per-bucket-second", 32, 1, 256);
@@ -67,7 +68,7 @@ public final class NetworkPolicy {
     public int maxPlayers() { return capacity; }
     public boolean beginAuthentication() { return authentication.tryAcquire(); }
     public void endAuthentication() { authentication.release(); }
-    public Bucket packetBudget() { return new Bucket(packets, 1); }
+    public Bucket packetBudget() { return new Bucket(packets * packetBurstSeconds, packetBurstSeconds); }
 
     public boolean permits(BedrockIdentity user) {
         return access.denial(user) == null;

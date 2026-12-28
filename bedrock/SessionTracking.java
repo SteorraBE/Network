@@ -221,7 +221,8 @@ final class SessionTracking {
             float yaw = (float) Math.toDegrees(Math.atan2(-shot.velocityX(), shot.velocityZ()));
             var previous = visibleProjectiles.get(shot.id());
             if (previous == null) session.sendPacket(new AddActorPacket(shot.id(), shot.actor(),
-                    shot.x(), shot.y(), shot.z(), yaw, 0.25F, 0.25F, 1, 1, false, false), true);
+                    shot.x(), shot.y(), shot.z(), yaw, 0.25F, 0.25F, 1, 1, false, false,
+                    "minecraft:fishing_hook".equals(shot.model()) ? shot.ownerId() : 0), true);
             else if (previous.x() != shot.x() || previous.y() != shot.y() || previous.z() != shot.z())
                 session.sendPacket(new MoveActorAbsolutePacket(shot.id(), shot.x(), shot.y(), shot.z(), yaw, false), true);
         }

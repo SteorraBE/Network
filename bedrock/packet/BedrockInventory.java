@@ -15,6 +15,7 @@ public final class BedrockInventory {
     public static final int ARMOR_CONTAINER = 6;
     public static final int LEVEL_ENTITY_CONTAINER = 7;
     public static final int OFFHAND_CONTAINER = 34;
+    public static final int CRAFTING_INPUT_CONTAINER = 13;
     public static final int CURSOR_CONTAINER = 59;
     public static final int OFFHAND_WINDOW = 119;
     public static final int ARMOR_WINDOW = 120;
