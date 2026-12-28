@@ -51,6 +51,8 @@ public record BiomeDefinitionListPacket() implements BedrockPacket {
             new Definition(184, "snowy_slopes", -.3F, .9F, .1F, .2F, 0xA514559B, true),
             new Definition(185, "grove", -.2F, .8F, .1F, .2F, 0xA514559B, true),
             new Definition(186, "meadow", .5F, .8F, .1F, .2F, 0xA51E97F2, true),
+            new Definition(187, "lush_caves", .5F, .5F, .1F, .2F, 0xA53A7A6A, true),
+            new Definition(188, "dripstone_caves", .8F, .4F, .1F, .2F, 0xA544AFF5, true),
             new Definition(189, "stony_peaks", 1F, .3F, 1F, .5F, 0xA51E97F2, true),
             new Definition(191, "mangrove_swamp", .8F, .9F, .1F, .2F, 0xA53A7A6A, true),
             new Definition(192, "cherry_grove", .5F, .8F, .1F, .2F, 0xA51E97F2, true));
