@@ -228,7 +228,10 @@ final class SessionInventory {
         session.sendPacket(new BedrockInventory.Content(BedrockInventory.OFFHAND_WINDOW, BedrockInventory.OFFHAND_CONTAINER,
                 List.of(BedrockInventory.ItemStack.EMPTY)), true);
         sendHotbarSelection();
-        session.sendBatch(BedrockItems.craftingBatch(session.player.world(), session.blockRuntimeIds));
+        for (byte[] batch : BedrockItems.craftingBatches(session.player.world(), session.blockRuntimeIds)) {
+            if (session.transport.isClosed()) return;
+            session.sendBatch(batch);
+        }
         session.sendPacket(options, true);
     }
 

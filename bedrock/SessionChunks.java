@@ -36,6 +36,7 @@ final class SessionChunks {
     final ChunkView chunkView = new ChunkView();
     final Map<ChunkPos, CompletableFuture<PreparedChunk>> preparingChunks = new HashMap<>();
     private final AtomicBoolean chunkStreamQueued = new AtomicBoolean();
+    int sentDuringJoin, largestJoinBatch;
     private int acceptedChunkRadius = 1;
     BedrockChunkPreparation chunkPreparation;
     private World.Weather sentWeather = World.Weather.CLEAR;
@@ -216,7 +217,12 @@ final class SessionChunks {
             if (!session.compressionEnabled()) throw new IllegalStateException("Chunk before NetworkSettings");
             TimingsProfiler.startSection("Send chunks");
             try {
-                session.sendBatch(prepared.batch());
+                var batch = prepared.batch();
+                session.sendBatch(batch);
+                if (session.player != null && !session.player.initialized()) {
+                    sentDuringJoin++;
+                    largestJoinBatch = Math.max(largestJoinBatch, batch.length);
+                }
                 for (var pos : entities) {
                     if (session.transport.isClosed()) break;
                     if (session.storage.sign(pos) != null) session.forms.sendSign(pos);

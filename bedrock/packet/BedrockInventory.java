@@ -47,8 +47,13 @@ public final class BedrockInventory {
         @Override public int packetId() { return BedrockProtocol.CREATIVE_CONTENT_PACKET; }
     }
 
-    public record CraftingData(List<Recipe> recipes) implements BedrockPacket {
-        public CraftingData { recipes = List.copyOf(recipes); }
+    public record CraftingData(List<Recipe> recipes, int firstNetworkId) implements BedrockPacket {
+        public CraftingData(List<Recipe> recipes) { this(recipes, 1); }
+
+        public CraftingData {
+            recipes = List.copyOf(recipes);
+            if (firstNetworkId < 1) throw new IllegalArgumentException("Invalid recipe network ID");
+        }
         @Override public int packetId() { return BedrockProtocol.CRAFTING_DATA_PACKET; }
     }
 

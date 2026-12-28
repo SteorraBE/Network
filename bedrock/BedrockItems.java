@@ -18,14 +18,16 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 final class BedrockItems {
-    private static final Map<BedrockBlockRuntimeRegistry, Map<BlockStateRegistry, byte[]>> RECIPES = new WeakHashMap<>();
+    private static final int RECIPES_PER_PACKET = 128;
+    private static final int RECIPE_BATCH_BUDGET = 9600;
+    private static final Map<BedrockBlockRuntimeRegistry, Map<BlockStateRegistry, List<byte[]>>> RECIPES = new WeakHashMap<>();
 
     private BedrockItems() {}
 
     static final List<CraftingRecipe> NETWORK_RECIPES = CraftingRecipe.recipes(CraftingRecipe.Station.TABLE)
             .stream().sorted(java.util.Comparator.comparing(CraftingRecipe::shapeless)).toList();
 
-    static synchronized byte[] craftingBatch(World world, BedrockBlockRuntimeRegistry runtimeIds) {
+    static synchronized List<byte[]> craftingBatches(World world, BedrockBlockRuntimeRegistry runtimeIds) {
         var batches = RECIPES.computeIfAbsent(runtimeIds, ignored -> new WeakHashMap<>());
         return batches.computeIfAbsent(world.blockStates(), ignored -> {
             var recipes = NETWORK_RECIPES.stream().map(recipe ->
@@ -33,8 +35,24 @@ final class BedrockItems {
                             recipe.shapeless() ? 0 : recipe.pattern().getFirst().length(),
                             recipe.pattern().size(), recipe.descriptors(),
                             BedrockBuilding.stack(world, recipe.output(), runtimeIds))).toList();
-            return BedrockBatch.encode(new BedrockInventory.CraftingData(recipes), true);
+            var pages = new ArrayList<byte[]>();
+            for (int start = 0; start < recipes.size(); start += RECIPES_PER_PACKET) {
+                encodeRecipes(pages, recipes, start, Math.min(start + RECIPES_PER_PACKET, recipes.size()));
+            }
+            return List.copyOf(pages);
         });
+    }
+
+    private static void encodeRecipes(List<byte[]> pages, List<BedrockInventory.Recipe> recipes, int start, int end) {
+        var packet = new BedrockInventory.CraftingData(recipes.subList(start, end), start + 1);
+        byte[] batch = BedrockBatch.encode(packet, true);
+        if (batch.length <= RECIPE_BATCH_BUDGET || end - start <= 1) {
+            pages.add(batch);
+            return;
+        }
+        int middle = start + (end - start) / 2;
+        encodeRecipes(pages, recipes, start, middle);
+        encodeRecipes(pages, recipes, middle, end);
     }
 
     static List<BedrockInventory.ItemStack> catalogue(World world, BedrockBlockRuntimeRegistry runtimeIds) {

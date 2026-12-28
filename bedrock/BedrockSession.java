@@ -285,10 +285,13 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
     }
 
+    private int lastJoinPacket;
+
     private void handleGamePacket(ByteBuf packet) {
         int header = BedrockBinary.readUnsignedVarInt(packet);
         if ((header & ~0x3fff) != 0) throw new IllegalArgumentException("Invalid packet header");
         int packetId = header & BedrockProtocol.PACKET_ID_MASK;
+        if (player == null || !player.initialized()) lastJoinPacket = packetId;
         int senderSubClient = (header >>> 10) & 0x03;
         int targetSubClient = (header >>> 12) & 0x03;
 
@@ -1087,6 +1090,12 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
     public void close() {
         try {
+            if (player != null && !player.initialized() && !player.closed()) {
+                System.out.println("[Bedrock] Join ended before local player initialization (state=" + state
+                        + ", worldAttached=" + (currentWorld != null) + ", chunksSent=" + chunks.sentDuringJoin
+                        + ", largestChunkBatch=" + chunks.largestJoinBatch + ", lastClientPacket=0x"
+                        + Integer.toHexString(lastJoinPacket) + ")");
+            }
             closePlayer();
         } finally {
             if (ownsAdmission) {

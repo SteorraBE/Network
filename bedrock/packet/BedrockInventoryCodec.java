@@ -102,9 +102,9 @@ final class BedrockInventoryCodec {
         ByteBuf output = Unpooled.buffer();
         var shaped = packet.recipes().stream().filter(recipe -> recipe.width() > 0).toList();
         var shapeless = packet.recipes().stream().filter(recipe -> recipe.width() == 0).toList();
-        writeRecipes(output, shaped, 1);
-        writeRecipes(output, shapeless, shaped.size() + 1);
-        return output.writeZero(9).writeBoolean(true);
+        writeRecipes(output, shaped, packet.firstNetworkId());
+        writeRecipes(output, shapeless, packet.firstNetworkId() + shaped.size());
+        return output.writeZero(9).writeBoolean(packet.firstNetworkId() == 1);
     }
 
     private static void writeRecipes(ByteBuf output, List<BedrockInventory.Recipe> recipes, int networkId) {
