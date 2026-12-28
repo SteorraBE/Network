@@ -805,6 +805,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
         if (player.initialized()) return;
         player.markInitialized();
+        System.out.println("[Bedrock] Local player initialized: " + player.username());
+        if (blockRuntimeIds != null) inventory.sendCatalogues();
         survival.restoreEffects();
         var server = Server.getInstance();
         if (server != null) sendAvailableCommands(server.getCommandManager());
@@ -813,7 +815,6 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (playerTracker != null) playerTracker.join(this, playerSnapshot());
         if (eventBus != null) eventBus.call(new PlayerJoinEvent(player));
         tracking.refreshMobView();
-        System.out.println("[Bedrock] Local player initialized: " + identity.displayName());
     }
 
     void publishPlayerState() {
@@ -985,7 +986,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             }
             sendCurrentGameMode();
             if (player.takesSurvivalDamage()) survival.sendVitals(player.inputTick(), true);
-            if (mode == 1) {
+            if (mode == 1 && player.initialized()) {
                 inventory.sendCreativeCatalogue();
             }
             inventory.sendBuildingInventory(true);
