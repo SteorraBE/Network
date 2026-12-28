@@ -8,7 +8,6 @@ import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.core.gameplay.BlockAttachments;
 import com.jaiden.steorra.core.gameplay.Brewing;
 import com.jaiden.steorra.core.gameplay.ChestPair;
-import com.jaiden.steorra.core.gameplay.EquipmentWorkstation;
 import com.jaiden.steorra.core.gameplay.WorkstationOffer;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockForms;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
@@ -33,38 +32,26 @@ final class SessionForms {
         this.session = session;
     }
 
-    private record WorkstationMenu(int id, long epoch, BlockPosition position, String block,
-                                   PlayerInventory inventory, int shelves, List<WorkstationOffer> offers, boolean renaming) {}
+    private record WorkstationMenu(int id, long epoch, BlockPosition position, PlayerInventory inventory,
+                                   List<WorkstationOffer> offers) {}
 
-    void openWorkstation(BlockPosition position, String block) {
+    void openBrewing(BlockPosition position) {
         if (session.inventory.hasOpenWindow() || session.movement.awaitingTeleport) return;
         workstation = null;
-        boolean table = block.equals(EquipmentWorkstation.TABLE);
-        boolean brewing = block.equals(Brewing.STAND);
         var inventory = session.player.inventory();
-        int shelves = table ? EquipmentWorkstation.bookshelves(session.currentWorld, position) : 0;
-        var offers = brewing ? Brewing.offers(inventory) : EquipmentWorkstation.offers(block, inventory, shelves);
-        boolean rename = EquipmentWorkstation.isAnvil(block) && EquipmentWorkstation.canRename(inventory);
-        if (offers.isEmpty() && !rename) {
-            session.commandSender.sendMessage(brewing ? "Hold a water bottle or potion. Bring blaze powder and a brewing ingredient."
-                    : table ? "Hold one book or unenchanted gear and bring lapis lazuli."
-                    : "Hold an item to rename it, or bring repair materials, matching gear or an enchanted book.");
+        var offers = Brewing.offers(inventory);
+        if (offers.isEmpty()) {
+            session.commandSender.sendMessage("Hold a water bottle or potion. Bring blaze powder and a brewing ingredient.");
             return;
         }
         session.survival.setEating(null);
         session.projectiles.setDrawingBow(null);
         int id = ++nextFormId;
-        workstation = new WorkstationMenu(id, session.locationEpoch(), position, block, inventory, shelves, offers, false);
-        String title = brewing ? "Brewing Stand" : table ? "Enchanting Table" : "Anvil";
-        String content = brewing ? "Each batch uses 1 blaze powder plus the listed ingredient. Up to 3 matching bottles."
-                : "Your level is " + session.player.experience().level()
-                + (table ? ". Bookshelves " + shelves + "/15. More tiers at 5 and 15." : ". Combining consumes the second item.");
+        workstation = new WorkstationMenu(id, session.locationEpoch(), position, inventory, offers);
+        String title = "Brewing Stand";
+        String content = "Each batch uses 1 blaze powder plus the listed ingredient. Up to 3 matching bottles.";
         var buttons = new java.util.StringJoiner(",");
-        for (var offer : offers) {
-            String cost = brewing ? "" : " / " + offer.levels() + (offer.levels() == 1 ? " level" : " levels");
-            buttons.add("{\"text\":\"" + offer.label() + cost + "\"}");
-        }
-        if (rename) buttons.add("{\"text\":\"Rename item / 1 level\"}");
+        for (var offer : offers) buttons.add("{\"text\":\"" + offer.label() + "\"}");
         session.sendPacket(new BedrockForms.Request(id, "{\"type\":\"form\",\"title\":\"" + title
                 + "\",\"content\":\"" + content + "\",\"buttons\":[" + buttons + "]}"), true);
     }
@@ -73,9 +60,7 @@ final class SessionForms {
         if (!session.buildingReady() || !session.player.takesSurvivalDamage() || menu.epoch() != session.locationEpoch() || session.movement.awaitingTeleport
                 || session.inventory.hasOpenWindow() || session.player.inventory() != menu.inventory()
                 || !BedrockBuilding.inReach(session.player, menu.position())) return false;
-        if (!BlockAttachments.state(session.currentWorld, menu.position()).identifier().equals(menu.block())) return false;
-        return !menu.block().equals(EquipmentWorkstation.TABLE)
-                || menu.shelves() == EquipmentWorkstation.bookshelves(session.currentWorld, menu.position());
+        return Brewing.STAND.equals(BlockAttachments.state(session.currentWorld, menu.position()).identifier());
     }
 
     void openSign(BlockPosition pos) {
@@ -123,28 +108,14 @@ final class SessionForms {
         if (menu == null || menu.id() != response.id()) return;
         workstation = null;
         if (response.value() == null || !validWorkstation(menu)) return;
-        WorkstationOffer offer;
-        if (menu.renaming()) {
-            offer = EquipmentWorkstation.rename(menu.inventory(), BedrockForms.singleInput(response.value()));
-            if (offer == null) return;
-        } else {
-            int choice;
-            try {
-                choice = Integer.parseInt(response.value().trim());
-            } catch (NumberFormatException ignored) {
-                return;
-            }
-            if (choice == menu.offers().size() && EquipmentWorkstation.isAnvil(menu.block())
-                    && EquipmentWorkstation.canRename(menu.inventory())) {
-                int id = ++nextFormId;
-                workstation = new WorkstationMenu(id, menu.epoch(), menu.position(), menu.block(), menu.inventory(),
-                        menu.shelves(), menu.offers(), true);
-                session.sendPacket(BedrockForms.rename(id, menu.inventory().held().metadata().name()), true);
-                return;
-            }
-            if (choice < 0 || choice >= menu.offers().size()) return;
-            offer = menu.offers().get(choice);
+        int choice;
+        try {
+            choice = Integer.parseInt(response.value().trim());
+        } catch (NumberFormatException ignored) {
+            return;
         }
+        if (choice < 0 || choice >= menu.offers().size()) return;
+        var offer = menu.offers().get(choice);
         if (session.player.experience().level() < offer.levels()) {
             session.commandSender.sendMessage("You need " + offer.levels() + " experience levels.");
             return;
@@ -155,8 +126,6 @@ final class SessionForms {
             if (event.isCancelled() || !validWorkstation(menu)) return;
         }
         if (!session.player.commitWorkstation(menu.inventory(), offer.result(), offer.levels())) return;
-        if (EquipmentWorkstation.isAnvil(menu.block()) && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) < 12)
-            EquipmentWorkstation.wearAnvil(session.currentWorld, menu.position(), menu.block());
         session.inventory.sendBuildingInventory(false);
         session.survival.sendExperience(session.player.inputTick());
         session.publishPlayerState();

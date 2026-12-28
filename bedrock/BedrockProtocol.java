@@ -69,7 +69,9 @@ public final class BedrockProtocol {
     public static final int CLIENT_CACHE_STATUS_PACKET = 0x81;
     public static final int NETWORK_SETTINGS_PACKET = 0x8F;
     public static final int PLAYER_AUTH_INPUT_PACKET = 0x90;
+    public static final int ANVIL_DAMAGE_PACKET = 0x8D;
     public static final int CREATIVE_CONTENT_PACKET = 0x91;
+    public static final int PLAYER_ENCHANT_OPTIONS_PACKET = 0x92;
     public static final int PACKET_VIOLATION_WARNING_PACKET = 0x9C;
     public static final int REMOVE_OBJECTIVE_PACKET = 0x6A;
     public static final int SET_DISPLAY_OBJECTIVE_PACKET = 0x6B;

@@ -52,7 +52,7 @@ final class SessionTracking {
         if (session.storage == null || !session.buildingReady()) return;
         if (session.inventory.openContainer != null) {
             if (!session.inventory.canUseBlockInventory(session.inventory.openContainer)) session.inventory.closeBlockInventory(true);
-            else if (session.inventory.containerKind != SessionInventory.ContainerKind.TABLE) {
+            else if (!session.inventory.equipmentOpen() && session.inventory.containerKind != SessionInventory.ContainerKind.TABLE) {
                 var contents = session.inventory.blockInventoryContents();
                 if (!contents.equals(session.inventory.sentBlockContents)) {
                     session.sendPacket(new BedrockInventory.Content(session.inventory.containerId, BedrockInventory.LEVEL_ENTITY_CONTAINER,

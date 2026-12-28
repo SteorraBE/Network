@@ -167,8 +167,12 @@ final class SessionBuilding {
             String identifier = clickedState.identifier();
             if (identifier.equals(Brewing.STAND) || EquipmentWorkstation.isAnvil(identifier) || identifier.equals(EquipmentWorkstation.TABLE)) {
                 if (use.hand() == BedrockInventory.ItemUse.MAIN_HAND && use.slot() == session.player.selectedSlot()
-                        && session.player.takesSurvivalDamage() && allowInteract(clicked, clickedState))
-                    session.forms.openWorkstation(clicked, identifier);
+                        && !session.movement.awaitingTeleport && allowInteract(clicked, clickedState)) {
+                    if (identifier.equals(Brewing.STAND)) {
+                        if (session.player.takesSurvivalDamage()) session.forms.openBrewing(clicked);
+                    } else session.inventory.openBlockInventory(clicked, identifier.equals(EquipmentWorkstation.TABLE)
+                            ? SessionInventory.ContainerKind.ENCHANTMENT : SessionInventory.ContainerKind.ANVIL);
+                }
                 return;
             }
             if (identifier.equals(CraftingRecipe.TABLE_BLOCK) && use.hand() == BedrockInventory.ItemUse.MAIN_HAND

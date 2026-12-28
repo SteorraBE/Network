@@ -28,6 +28,11 @@ public final class BedrockPacketCodec {
 
     public static BedrockPacket decode(int packetId, ByteBuf payload) {
         return switch (packetId) {
+            case BedrockProtocol.ANVIL_DAMAGE_PACKET -> {
+                var position = BedrockBinary.readBlockPosition(payload);
+                requireFullyRead(payload, "AnvilDamage");
+                yield new BedrockInventory.AnvilDamage(position);
+            }
             case BedrockProtocol.REQUEST_NETWORK_SETTINGS_PACKET -> decodeRequestNetworkSettings(payload);
             case BedrockProtocol.LOGIN_PACKET -> decodeLogin(payload);
             case BedrockProtocol.CLIENT_CACHE_STATUS_PACKET -> {
@@ -147,6 +152,17 @@ public final class BedrockPacketCodec {
             return out.writeZero(2);
         }
         if (packet instanceof LevelSoundEventPacket sound) return sound.write();
+        if (packet instanceof StackPackets.Requests requests) {
+            ByteBuf output = Unpooled.buffer();
+            try {
+                BedrockBinary.writeUnsignedVarInt(output, requests.entries().size());
+                for (var request : requests.entries()) request.write(output);
+                return output;
+            } catch (RuntimeException error) {
+                output.release();
+                throw error;
+            }
+        }
         if (packet instanceof StackPackets.Responses responses) return responses.write();
         if (packet instanceof EmotePacket emote) {
             ByteBuf out = Unpooled.buffer();
@@ -196,6 +212,7 @@ public final class BedrockPacketCodec {
             return output;
         }
         if (packet instanceof MoveActorAbsolutePacket motion) return encodeMoveActorAbsolute(motion);
+        if (packet instanceof BedrockInventory.EnchantOptions options) return BedrockInventoryCodec.enchantOptions(options);
         if (packet instanceof BedrockInventory.ItemRegistry) return BedrockInventoryCodec.registry();
         if (packet instanceof BedrockInventory.CreativeContent content) return BedrockInventoryCodec.creativeContent(content);
         if (packet instanceof BedrockInventory.CraftingData data) return BedrockInventoryCodec.craftingData(data);

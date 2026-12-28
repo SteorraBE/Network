@@ -36,6 +36,12 @@ final class SessionStacks {
     private int index(StackPackets.Slot slot) {
         if (slot.netId() != 0) return -1;
         int i = slot.index();
+        if (session.inventory.equipmentOpen()) {
+            int input = session.inventory.station.firstSlot();
+            int container = input == 1 ? 0 : 22;
+            int offset = slot.container() - container;
+            if (offset == 0 || offset == 1) return i == input + offset ? GRID + offset : -1;
+        }
         return switch (slot.container()) {
             case 12, 29 -> i < BuildingInventory.SIZE ? i : -1;
             case 13 -> {
@@ -52,13 +58,17 @@ final class SessionStacks {
     private boolean apply(StackPackets.Request request) {
         if (request.id() >= 0 || request.actions().isEmpty() || !session.canUseInventory()
                 || session.movement.awaitingTeleport || (session.inventory.openContainer != null
-                && session.inventory.containerKind != SessionInventory.ContainerKind.TABLE)) return false;
+                && !session.inventory.equipmentOpen() && session.inventory.containerKind != SessionInventory.ContainerKind.TABLE)) return false;
+        boolean station = session.inventory.equipmentOpen();
+        if (request.name() != null && session.inventory.containerKind != SessionInventory.ContainerKind.ANVIL) return false;
+        if (station && request.actions().getFirst().type() >= 10) return session.inventory.station.craft(request);
         var actor = session.player;
         var before = actor.inventory();
         var drops = new ArrayList<BuildingInventory.Stack>();
         var slots = new ArrayList<>(before.contents().slots());
         slots.add(before.contents().cursor());
         int width = session.inventory.craftingGridWidth();
+        if (station) slots.addAll(before.equipment().tableGrid().subList(0, 2));
         if (width == 2) slots.addAll(before.equipment().handGrid());
         if (width == 3) slots.addAll(before.equipment().tableGrid());
         var original = List.copyOf(slots);
@@ -72,7 +82,8 @@ final class SessionStacks {
             var previous = original.get(i);
             if (previous.equals(slots.get(i))) continue;
             int slot = i < BuildingInventory.SIZE ? i : i == BuildingInventory.SIZE ? BedrockInventory.CURSOR_SLOT
-                    : (width == 2 ? BedrockInventory.HAND_GRID : BedrockInventory.TABLE_GRID) + i - GRID;
+                    : (station ? session.inventory.station.firstSlot()
+                    : width == 2 ? BedrockInventory.HAND_GRID : BedrockInventory.TABLE_GRID) + i - GRID;
             changes.add(new BedrockInventory.Action(BedrockInventory.Action.CONTAINER,
                     i < BuildingInventory.SIZE ? BedrockInventory.PLAYER_INVENTORY : BedrockInventory.UI_WINDOW,
                     slot, item(previous), item(slots.get(i))));

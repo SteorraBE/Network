@@ -2,6 +2,7 @@ package com.jaiden.steorra.core.network.bedrock.packet;
 
 import com.jaiden.steorra.core.network.bedrock.BedrockBinary.BlockPosition;
 import com.jaiden.steorra.core.network.bedrock.BedrockProtocol;
+import com.jaiden.steorra.core.network.bedrock.BedrockBinary;
 import com.jaiden.steorra.core.player.BuildingInventory;
 import com.jaiden.steorra.api.item.ItemMetadata;
 
@@ -36,6 +37,16 @@ public final class BedrockInventory {
             this(itemId, count, metadata, blockRuntimeId, damage, ItemMetadata.EMPTY);
         }
         public ItemStack { if (itemData == null) throw new IllegalArgumentException("Item data cannot be null"); }
+    }
+
+    public record EnchantOption(int requiredLevel, int enchantment, int level, String name, int networkId) {}
+    public record EnchantOptions(List<EnchantOption> options) implements BedrockPacket {
+        public EnchantOptions { options = List.copyOf(options); }
+        @Override public int packetId() { return BedrockProtocol.PLAYER_ENCHANT_OPTIONS_PACKET; }
+    }
+
+    public record AnvilDamage(BedrockBinary.BlockPosition position) implements BedrockPacket {
+        @Override public int packetId() { return BedrockProtocol.ANVIL_DAMAGE_PACKET; }
     }
 
     public record ItemRegistry() implements BedrockPacket {
@@ -219,7 +230,12 @@ public final class BedrockInventory {
         @Override public int packetId() { return 0x8E; }
     }
 
-    public record Action(int source, Integer container, int slot, ItemStack before, ItemStack after) {
+    public record Preview(String name, int enchantment, int level) {}
+
+    public record Action(int source, Integer container, int slot, ItemStack before, ItemStack after, Preview preview) {
+        public Action(int source, Integer container, int slot, ItemStack before, ItemStack after) {
+            this(source, container, slot, before, after, null);
+        }
         public static final int CONTAINER = 0;
         public static final int WORLD = 2;
         public static final int CREATIVE = 3;

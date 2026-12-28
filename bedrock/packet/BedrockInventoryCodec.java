@@ -38,6 +38,19 @@ final class BedrockInventoryCodec {
 
     private BedrockInventoryCodec() {}
 
+    static ByteBuf enchantOptions(BedrockInventory.EnchantOptions packet) {
+        ByteBuf output = Unpooled.buffer();
+        BedrockBinary.writeUnsignedVarInt(output, packet.options().size());
+        for (var option : packet.options()) {
+            output.writeByte(option.requiredLevel()).writeIntLE(0);
+            output.writeByte(1).writeByte(option.enchantment()).writeByte(option.level());
+            output.writeByte(0).writeByte(0);
+            BedrockBinary.writeString(output, option.name());
+            BedrockBinary.writeUnsignedVarInt(output, option.networkId());
+        }
+        return output;
+    }
+
     static ByteBuf registry() {
         return registry(NativeItemRegistry.global());
     }
@@ -242,7 +255,12 @@ final class BedrockInventoryCodec {
     }
 
     static ByteBuf uiItem(BedrockInventory.UiItem packet) {
-        return slot(BedrockInventory.UI_WINDOW, packet.slot(), BedrockInventory.CURSOR_CONTAINER, packet.item());
+        int name = switch (packet.slot()) {
+            case 1, 2 -> packet.slot() - 1;
+            case 14, 15 -> packet.slot() + 8;
+            default -> BedrockInventory.CURSOR_CONTAINER;
+        };
+        return slot(BedrockInventory.UI_WINDOW, packet.slot(), name, packet.item());
     }
 
     private static ByteBuf slot(int containerId, int index, int containerName, BedrockInventory.ItemStack item) {
@@ -438,13 +456,19 @@ final class BedrockInventoryCodec {
             if (input.readBoolean()) BedrockBinary.readUnsignedVarInt(input);
             int slot = BedrockBinary.readUnsignedVarInt(input);
             var before = readStack(input);
-            var after = readStack(input);
-            if (capture) result.add(new BedrockInventory.Action(source, container, slot, before, after));
+            var after = readStackData(input);
+            if (capture) result.add(new BedrockInventory.Action(source, container, slot, before, after.stack(), after.preview()));
         }
         return result;
     }
 
+    private record StackData(BedrockInventory.ItemStack stack, BedrockInventory.Preview preview) {}
+
     static BedrockInventory.ItemStack readStack(ByteBuf input) {
+        return readStackData(input).stack();
+    }
+
+    private static StackData readStackData(ByteBuf input) {
         int itemId = input.readShortLE();
         int stackSize = input.readUnsignedShortLE();
         int metadata = BedrockBinary.readUnsignedVarInt(input);
@@ -458,7 +482,8 @@ final class BedrockInventoryCodec {
         int damage = DURABLE_ITEM_IDS.contains(itemId) || data.metadata().maxDurability() > 0
                 || nativeItem != null && ItemRegistry.MATERIALS.get(nativeItem.baseMaterialIndex()).maxDurability() > 0
                 ? data.damage() : 0;
-        return new BedrockInventory.ItemStack(itemId, stackSize, metadata, blockRuntimeId, damage, data.metadata());
+        return new StackData(new BedrockInventory.ItemStack(itemId, stackSize, metadata, blockRuntimeId, damage, data.metadata()),
+                data.preview());
     }
 
     private static DecodedItemData readItemData(ByteBuf extra) {
@@ -473,13 +498,26 @@ final class BedrockInventoryCodec {
                 return new DecodedItemData(-1, ItemMetadata.EMPTY);
             }
             return new DecodedItemData(tag.contains("Damage") ? tag.getInt("Damage") : 0,
-                    ItemMetadataCodec.fromBedrockTag(tag));
+                    ItemMetadataCodec.fromBedrockTag(tag), preview(tag));
         } catch (IOException | IllegalArgumentException invalidTag) {
             return new DecodedItemData(-1, ItemMetadata.EMPTY);
         }
     }
 
-    private record DecodedItemData(int damage, ItemMetadata metadata) {}
+    private static BedrockInventory.Preview preview(CompoundTag tag) {
+        String name = tag.value().get("display") instanceof CompoundTag display
+                && display.value().get("Name") instanceof StringTag text ? text.value() : "";
+        if (tag.value().get("ench") instanceof ListTag list && !list.value().isEmpty()
+                && list.value().getFirst() instanceof CompoundTag first
+                && first.value().get("id") instanceof com.jaiden.steorra.api.nbt.ShortTag id
+                && first.value().get("lvl") instanceof com.jaiden.steorra.api.nbt.ShortTag level)
+            return new BedrockInventory.Preview(name, id.value(), level.value());
+        return new BedrockInventory.Preview(name, -1, 0);
+    }
+
+    private record DecodedItemData(int damage, ItemMetadata metadata, BedrockInventory.Preview preview) {
+        DecodedItemData(int damage, ItemMetadata metadata) { this(damage, metadata, null); }
+    }
 
     static void writeStack(ByteBuf output, BedrockInventory.ItemStack item) {
         output.writeShortLE(item.itemId()).writeShortLE(item.count());

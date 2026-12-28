@@ -28,7 +28,8 @@ public final class StackPackets {
     public record Action(int type, int amount, Slot from, Slot to, int recipeId) {
         public Action(int type, int amount, Slot from, Slot to) { this(type, amount, from, to, 0); }
     }
-    public record Request(int id, List<Action> actions) {
+    public record Request(int id, List<Action> actions, String name) {
+        public Request(int id, List<Action> actions) { this(id, actions, null); }
         public Request { actions = List.copyOf(actions); }
         void write(ByteBuf out) {
             BedrockBinary.writeVarInt(out, id);
@@ -51,12 +52,14 @@ public final class StackPackets {
                     }
                     case 13 -> {
                         BedrockBinary.writeUnsignedVarInt(out, action.recipeId());
-                        out.writeIntLE(-1);
+                        out.writeIntLE(name == null ? -1 : 0);
                     }
                     default -> throw new IllegalArgumentException("Unsupported stack action");
                 }
             }
-            out.writeByte(0).writeIntLE(-1);
+            out.writeByte(name == null ? 0 : 1);
+            if (name != null) BedrockBinary.writeString(out, name);
+            out.writeIntLE(-1);
         }
     }
 
@@ -139,6 +142,7 @@ public final class StackPackets {
         int n = count(in, 100);
         var actions = new ArrayList<Action>(n);
         boolean supported = true;
+        int nameIndex = -1;
         for (int i = 0; i < n; i++) {
             int type = BedrockBinary.readUnsignedVarInt(in);
             if (in.readUnsignedByte() != tag(type)) supported = false;
@@ -161,7 +165,10 @@ public final class StackPackets {
                     int recipe = BedrockBinary.readUnsignedVarInt(in);
                     int amount = type == 13 ? 1 : in.readUnsignedByte();
                     if (type == 11) ingredients(in, id);
-                    if (type == 13 && in.readIntLE() != -1) supported = false;
+                    if (type == 13) {
+                        nameIndex = in.readIntLE();
+                        if (i != 0 || nameIndex < -1) supported = false;
+                    }
                     actions.add(new Action(type, amount, null, null, recipe));
                 }
                 case 14 -> {
@@ -182,9 +189,14 @@ public final class StackPackets {
             }
         }
         int strings = count(in, 16);
-        for (int i = 0; i < strings; i++) BedrockBinary.readString(in, 1000);
+        String name = null;
+        for (int i = 0; i < strings; i++) {
+            String value = BedrockBinary.readString(in, 1000);
+            if (i == nameIndex) name = value;
+        }
         in.readIntLE();
-        return new Request(id, supported && strings == 0 ? actions : List.of());
+        if (strings != (nameIndex == -1 ? 0 : 1) || nameIndex >= strings) supported = false;
+        return new Request(id, supported ? actions : List.of(), name);
     }
 
     public static final class UnsupportedAction extends RuntimeException {

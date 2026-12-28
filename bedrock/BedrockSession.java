@@ -383,6 +383,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             handleRespawnRequest(respawn);
         } else if (decoded instanceof AnimatePacket animation) {
             movement.handleAnimate(animation);
+        } else if (decoded instanceof BedrockInventory.AnvilDamage) {
+            return;
         } else if (decoded instanceof ClientMovementPredictionSyncPacket prediction) {
             movement.handlePredictionSync(prediction);
         } else if (decoded instanceof PlayerAuthInputPacket playerAuthInput) {
@@ -1121,7 +1123,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
         if (player != null && player.initialized() && !player.closed()
                 && (inventory.hasOpenWindow() || player.activeInventory().cursor().count() > 0)) {
-            inventory.settleWindow(inventory.craftingGridWidth(), false);
+            inventory.settleWindow(inventory.equipmentOpen() ? 3 : inventory.craftingGridWidth(), false);
         }
         if (playerTracker != null) playerTracker.leave(this);
         tracking.playerView.clear();

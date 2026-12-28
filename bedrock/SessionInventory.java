@@ -30,6 +30,7 @@ import java.util.List;
 
 final class SessionInventory {
     private final BedrockSession session;
+    final SessionWorkstations station;
 
     private boolean inventoryCorrectionPending;
     private final NetworkPolicy.Bucket inventoryCorrections = new NetworkPolicy.Bucket(2, 1);
@@ -45,6 +46,7 @@ final class SessionInventory {
 
     SessionInventory(BedrockSession session) {
         this.session = session;
+        station = new SessionWorkstations(session);
     }
 
     BedrockInventory.FurnaceOptions furnaceOptions;
@@ -251,6 +253,10 @@ final class SessionInventory {
                 .map(stack -> BedrockBuilding.stack(session.player.world(), stack, session.blockRuntimeIds)).toList());
     }
 
+    boolean equipmentOpen() {
+        return containerKind == ContainerKind.ANVIL || containerKind == ContainerKind.ENCHANTMENT;
+    }
+
     int craftingGridWidth() {
         if (!session.player.takesSurvivalDamage()) return 0;
         if (containerKind == ContainerKind.TABLE) return 3;
@@ -258,6 +264,10 @@ final class SessionInventory {
     }
 
     private void sendCraftingGrid() {
+        if (equipmentOpen()) {
+            station.sync();
+            return;
+        }
         int width = craftingGridWidth();
         if (width == 0) return;
         var owned = session.player.survivalSlots();
@@ -343,6 +353,11 @@ final class SessionInventory {
         }
         if (session.survival.isEating() && !transaction.actions().isEmpty()) session.survival.setEating(null);
         if (session.projectiles.isDrawingBow() && !transaction.actions().isEmpty()) session.projectiles.setDrawingBow(null);
+        if (equipmentOpen()) {
+            if (station.transact(transaction)) return true;
+            correctStackRequest();
+            return false;
+        }
         var custom = session.forms.activeScreen() instanceof PluginScreen.Chest chest ? chest.inventory() : null;
         if (custom != null && custom.readOnly()) {
             int choice = -1;
@@ -434,7 +449,7 @@ final class SessionInventory {
         }
     }
 
-    private boolean allowInventoryTransaction(BedrockInventory.Transaction transaction,
+    boolean allowInventoryTransaction(BedrockInventory.Transaction transaction,
                                                BuildingInventory before, SurvivalSlots oldSlots,
                                                InventoryTransaction.Result next) {
         if (session.events() == null) return true;
@@ -526,7 +541,7 @@ final class SessionInventory {
         }
         session.sendPacket(new BedrockInventory.OpenPlayerInventory(networkPosition(position), containerId, kind.type), true);
         sendCursor(session.player.activeInventory());
-        if (kind == ContainerKind.TABLE) sendCraftingGrid();
+        if (kind == ContainerKind.TABLE || equipmentOpen()) sendCraftingGrid();
         session.tracking.refreshStorage();
     }
 
@@ -544,7 +559,8 @@ final class SessionInventory {
         if (session.events() != null) session.events().call(new InventoryCloseEvent(session.player, session.currentWorld,
                 openContainer, containerKind.name()));
         session.sendPacket(new BedrockInventory.CloseContainer(containerId, containerKind.type, initiatedByServer), true);
-        int width = containerKind == ContainerKind.TABLE ? 3 : 0;
+        int width = containerKind == ContainerKind.TABLE || equipmentOpen() ? 3 : 0;
+        station.reset();
         openContainer = null;
         openPair = null;
         containerKind = null;
@@ -559,6 +575,7 @@ final class SessionInventory {
         String id = BlockAttachments.state(session.currentWorld, position).identifier();
         if (containerKind == ContainerKind.CHEST || containerKind == ContainerKind.PLUGIN)
             return BlockAttachments.CHEST.equals(id) && java.util.Objects.equals(openPair, ChestPair.find(session.currentWorld, position));
+        if (containerKind == ContainerKind.ANVIL) return com.jaiden.steorra.core.gameplay.EquipmentWorkstation.isAnvil(id);
         return containerKind == ContainerKind.FURNACE ? FurnaceState.isFurnace(id) : id.equals(containerKind.block);
     }
 
@@ -577,6 +594,8 @@ final class SessionInventory {
         CHEST(0, BlockAttachments.CHEST),
         ENDER_CHEST(0, BlockAttachments.ENDER_CHEST),
         TABLE(1, CraftingRecipe.TABLE_BLOCK),
+        ENCHANTMENT(3, "minecraft:enchanting_table"),
+        ANVIL(5, "minecraft:anvil"),
         FURNACE(2, CraftingRecipe.FURNACE_BLOCK),
         HOPPER(8, HopperTransfers.BLOCK);
         private final int type;
@@ -618,6 +637,7 @@ final class SessionInventory {
     }
 
     void detachWorld() {
+        station.reset();
         openContainer = null;
         openPair = null;
         containerKind = null;

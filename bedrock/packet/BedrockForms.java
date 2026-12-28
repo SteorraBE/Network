@@ -4,7 +4,6 @@ import com.jaiden.steorra.core.network.bedrock.BedrockBinary;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.jose4j.json.JsonUtil;
-import org.jose4j.lang.JoseException;
 
 import java.util.List;
 import java.util.Map;
@@ -48,23 +47,6 @@ public final class BedrockForms {
     public static Request buttons(int id, com.jaiden.steorra.api.plugin.PluginScreen.Form form) {
         return new Request(id, JsonUtil.toJson(Map.of("type", "form", "title", form.title(),
                 "content", form.body(), "buttons", form.buttons().stream().map(s -> Map.of("text", s)).toList())));
-    }
-
-    public static Request rename(int id, String name) {
-        var field = Map.of("type", "input", "text", "New name (1 level)", "default", name,
-                "placeholder", "Leave blank to remove the name");
-        return new Request(id, JsonUtil.toJson(Map.of("type", "custom_form", "title", "Anvil", "content", List.of(field))));
-    }
-
-    public static String singleInput(String response) {
-        try {
-            var form = JsonUtil.parseJson("{\"fields\":" + response + "}");
-            if (form.size() == 1 && form.get("fields") instanceof List<?> fields && fields.size() == 1
-                    && fields.getFirst() instanceof String value) return value;
-        } catch (JoseException | IllegalArgumentException invalid) {
-            return null;
-        }
-        return null;
     }
 
     static ByteBuf encode(int id, String json) {

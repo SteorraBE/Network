@@ -5,6 +5,7 @@ public sealed interface BedrockPacket permits PlayerNameTagPacket, MobEffectPack
         BedrockScoreboard.Display, BedrockScoreboard.Scores, BedrockScoreboard.Remove,
         BedrockForms.Request, BedrockForms.Response, BedrockForms.SettingsRequest, BedrockForms.SettingsResponse,
         MoveActorAbsolutePacket,
+        BedrockInventory.EnchantOptions, BedrockInventory.AnvilDamage,
         BedrockInventory.Content, BedrockInventory.CreativeContent, BedrockInventory.Abilities, BedrockInventory.CursorItem,
         BedrockInventory.CraftingData, BedrockInventory.ScreenOptions, BedrockInventory.ArmorEquipment,
         BedrockInventory.FurnaceOptions, BedrockInventory.ArmorVisibility, BedrockInventory.ItemCooldown,
