@@ -125,6 +125,7 @@ public final class BedrockPacketCodec {
             case BedrockProtocol.REQUEST_CHUNK_RADIUS_PACKET -> decodeRequestChunkRadius(payload);
             case BedrockProtocol.SET_LOCAL_PLAYER_AS_INITIALIZED_PACKET -> decodeSetLocalPlayerAsInitialized(payload);
             case BedrockProtocol.NETWORK_STACK_LATENCY_PACKET -> decodeNetworkStackLatency(payload);
+            case BedrockProtocol.CLIENT_MOVEMENT_PREDICTION_SYNC_PACKET -> ClientMovementPredictionSyncPacket.decode(payload);
             case BedrockProtocol.PLAYER_AUTH_INPUT_PACKET -> decodePlayerAuthInput(payload);
             case BedrockProtocol.PACKET_VIOLATION_WARNING_PACKET -> decodePacketViolationWarning(payload);
             case BedrockProtocol.SERVERBOUND_LOADING_SCREEN_PACKET -> decodeServerboundLoadingScreen(payload);
@@ -385,6 +386,7 @@ public final class BedrockPacketCodec {
         if (packet instanceof InteractPacket interact) {
             return encodeInteract(interact);
         }
+        if (packet instanceof ClientMovementPredictionSyncPacket prediction) return prediction.encode();
         if (packet instanceof PlayerAuthInputPacket playerAuthInput) {
             return encodePlayerAuthInput(playerAuthInput);
         }

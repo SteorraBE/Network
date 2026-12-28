@@ -60,6 +60,7 @@ import com.jaiden.steorra.core.network.bedrock.packet.NetworkSettingsPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PacketViolationWarningPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayStatusPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.ClientMovementPredictionSyncPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerAuthInputPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.RequestChunkRadiusPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.RequestNetworkSettingsPacket;
@@ -338,6 +339,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             }
         }
         if (packetId == BedrockProtocol.PLAYER_SKIN_PACKET && !client.allowSkinChange()) return;
+        if (packetId == BedrockProtocol.CLIENT_MOVEMENT_PREDICTION_SYNC_PACKET && state != State.PLAY) return;
         if (packetId == BedrockProtocol.ITEM_STACK_REQUEST_PACKET && state != State.PLAY) return;
         BedrockPacket decoded;
         try {
@@ -381,6 +383,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             handleRespawnRequest(respawn);
         } else if (decoded instanceof AnimatePacket animation) {
             movement.handleAnimate(animation);
+        } else if (decoded instanceof ClientMovementPredictionSyncPacket prediction) {
+            movement.handlePredictionSync(prediction);
         } else if (decoded instanceof PlayerAuthInputPacket playerAuthInput) {
             movement.handlePlayerAuthInput(playerAuthInput);
         } else if (decoded instanceof BedrockInventory.Equipment equipment) {

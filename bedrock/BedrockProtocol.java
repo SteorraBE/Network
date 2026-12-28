@@ -81,6 +81,7 @@ public final class BedrockProtocol {
     public static final int SET_PLAYER_FURNACE_OPTIONS_PACKET = 0x15F;
     public static final int PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET = 0x16C;
     public static final int SERVERBOUND_LOADING_SCREEN_PACKET = 0x138;
+    public static final int CLIENT_MOVEMENT_PREDICTION_SYNC_PACKET = 0x142;
     public static final int JIGSAW_STRUCTURE_DATA_PACKET = 0x139;
     public static final int VOXEL_SHAPES_PACKET = 0x151;
 

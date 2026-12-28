@@ -7,6 +7,8 @@ import com.jaiden.steorra.api.item.EnchantmentRegistry.DamageKind;
 import com.jaiden.steorra.api.item.EnchantmentRegistry;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.core.gameplay.PlayerBlockBreakProcessor;
+import com.jaiden.steorra.core.network.NetworkPolicy;
+import com.jaiden.steorra.core.player.PlayerCollision;
 import com.jaiden.steorra.core.gameplay.block.MiningTool;
 import com.jaiden.steorra.core.network.bedrock.BedrockPlayerMovement.Posture;
 import com.jaiden.steorra.core.network.bedrock.packet.AnimatePacket;
@@ -16,6 +18,7 @@ import com.jaiden.steorra.core.network.bedrock.packet.MovePlayerPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionType;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActorDataPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.ClientMovementPredictionSyncPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerAuthInputPacket;
 import com.jaiden.steorra.core.player.ItemRegistry;
 import com.jaiden.steorra.core.player.SteorraPlayer;
@@ -27,6 +30,7 @@ final class SessionMovement {
 
     private static final long CORRECTION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(125);
     private static final long TELEPORT_RETRY_INTERVAL = TimeUnit.SECONDS.toNanos(1);
+    private final NetworkPolicy.Bucket predictionResyncs = new NetworkPolicy.Bucket(1, 1);
     private final MovementBudget movementBudget = new MovementBudget();
     PlayerAuthInputPacket lastPlayerAuthInput;
     long lastPlayerInputTick;
@@ -91,6 +95,18 @@ final class SessionMovement {
             var change = removed.orElseThrow();
             session.events().call(new BlockBreakCompleteEvent(session.player, session.currentWorld, change.position(), change.oldState()));
         }
+    }
+
+    void handlePredictionSync(ClientMovementPredictionSyncPacket packet) {
+        var player = session.player;
+        if (player == null || !player.initialized() || !player.alive() || session.pendingWorldChange != null
+                || awaitingTeleport || packet.entityUniqueId() != player.entityUniqueId()) return;
+        boolean flightMismatch = packet.flying() != session.client.flying();
+        boolean boxMismatch = lastActorData != null && (Math.abs(packet.width() - PlayerCollision.WIDTH) > 0.001F
+                || Math.abs(packet.height() - lastActorData.height()) > 0.001F);
+        if ((!flightMismatch && !boxMismatch) || !predictionResyncs.take(1, System.nanoTime())) return;
+        if (flightMismatch) session.sendAbilities();
+        if (boxMismatch) session.sendPacket(lastActorData, true);
     }
 
     void handlePlayerAuthInput(PlayerAuthInputPacket packet) {

@@ -15,7 +15,7 @@ public sealed interface BedrockPacket permits PlayerNameTagPacket, MobEffectPack
         BedrockInventory.CursorDrag, BedrockInventory.Selection, BedrockInventory.Transaction,
         ChangeDimensionPacket, ChunkRadiusUpdatedPacket, CorrectPlayerMovePredictionPacket, InteractPacket, JigsawStructureDataPacket, LevelChunkPacket, LevelEventPacket, LoginPacket, MovePlayerPacket, NetworkChunkPublisherUpdatePacket,
         NetworkSettingsPacket, NetworkStackLatencyPacket, PacketViolationWarningPacket, PlayStatusPacket, PlayerActionPacket, PlayerActorDataPacket,
-        PlayerAuthInputPacket, PlayerListPacket, PlayerAttributesPacket, PlayerExperiencePacket,
+        ClientMovementPredictionSyncPacket, PlayerAuthInputPacket, PlayerListPacket, PlayerAttributesPacket, PlayerExperiencePacket,
         ActorHealthPacket, ActorEventPacket, PassiveActorDataPacket, DeathInfoPacket, DisconnectPacket,
         RemoveActorPacket, RequestChunkRadiusPacket, RequestNetworkSettingsPacket,
         PlayerSkinPacket, LevelSoundEventPacket, StackPackets.Requests, StackPackets.Responses,
