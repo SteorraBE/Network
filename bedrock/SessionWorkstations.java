@@ -204,10 +204,8 @@ final class SessionWorkstations {
             var option = choices.get(choice);
             required = option.required();
             cost = option.cost();
-            if (session.player.gameMode() != 1) {
-                if (!lapis(material) || material.count() < cost) return false;
-                material = material.withCount(material.count() - cost);
-            }
+            if (!lapis(material) || material.count() < cost) return false;
+            material = material.withCount(material.count() - cost);
             output = option.result();
         } else {
             var result = EquipmentWorkstation.anvil(input, material, name);
