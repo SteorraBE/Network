@@ -20,6 +20,7 @@ import io.netty.buffer.Unpooled;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -173,54 +174,29 @@ final class BedrockInventoryCodec {
 
     static ByteBuf creativeContent(BedrockInventory.CreativeContent packet) {
         ByteBuf output = Unpooled.buffer();
-        var groups = CreativeTab.values();
-        BedrockBinary.writeUnsignedVarInt(output, groups.length);
-        for (var group : groups) {
-            output.writeByte(group.category);
-            BedrockBinary.writeString(output, "");
-            writeCreativeStack(output, BedrockInventory.ItemStack.EMPTY);
+        var icons = new EnumMap<CreativeGroup, BedrockInventory.ItemStack>(CreativeGroup.class);
+        for (var item : packet.items()) {
+            var group = CreativeGroup.forItem(item.itemId());
+            icons.putIfAbsent(group, group.label.isEmpty() ? BedrockInventory.ItemStack.EMPTY : item);
+        }
+        int[] indices = new int[CreativeGroup.values().length];
+        BedrockBinary.writeUnsignedVarInt(output, icons.size());
+        int index = 0;
+        for (var entry : icons.entrySet()) {
+            var group = entry.getKey();
+            indices[group.ordinal()] = index++;
+            output.writeByte(group.tab.id);
+            BedrockBinary.writeString(output, group.label);
+            writeCreativeStack(output, entry.getValue());
         }
         BedrockBinary.writeUnsignedVarInt(output, packet.items().size());
         int netId = 1;
         for (var item : packet.items()) {
             BedrockBinary.writeUnsignedVarInt(output, netId++);
             writeCreativeStack(output, item);
-            BedrockBinary.writeUnsignedVarInt(output, CreativeTab.forItem(item.itemId()).ordinal());
+            BedrockBinary.writeUnsignedVarInt(output, indices[CreativeGroup.forItem(item.itemId()).ordinal()]);
         }
         return output;
-    }
-
-    private enum CreativeTab {
-        CONSTRUCTION(1), NATURE(2), EQUIPMENT(3), ITEMS(4);
-
-        private final int category;
-
-        CreativeTab(int category) { this.category = category; }
-
-        static CreativeTab forItem(int id) {
-            int index = ItemRegistry.materialIndex(id);
-            if (index < 0) return ITEMS;
-            var item = ItemRegistry.MATERIALS.get(index);
-            String name = item.identifier();
-            if (id == ItemRegistry.ENDER_PEARL_ID || id == ItemRegistry.SPLASH_POTION_ID || id == ItemRegistry.POTION_ID
-                    || item.maxDurability() > 0 || name.endsWith("_bucket")
-                    || name.equals("minecraft:bucket") || name.equals("minecraft:arrow")) return EQUIPMENT;
-            if (item.edible() || name.endsWith("_coral_block") || name.endsWith("_ore") || name.endsWith("_log") || name.endsWith("_stem"))
-                return NATURE;
-            return switch (name) {
-                case "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:podzol",
-                     "minecraft:gravel", "minecraft:sand", "minecraft:red_sand", "minecraft:cactus",
-                     "minecraft:dandelion", "minecraft:poppy", "minecraft:wheat_seeds", "minecraft:beetroot_seeds", "minecraft:wheat",
-                     "minecraft:ice", "minecraft:packed_ice", "minecraft:blue_ice", "minecraft:clay",
-                     "minecraft:pale_moss_block", "minecraft:mangrove_roots", "minecraft:dirt_with_roots",
-                     "minecraft:carved_pumpkin", "minecraft:dripstone_block", "minecraft:sulfur",
-                     "minecraft:snow", "minecraft:moss_block", "minecraft:melon_block", "minecraft:pumpkin",
-                     "minecraft:sugar_cane", "minecraft:bamboo_block", "minecraft:mob_spawner" -> NATURE;
-                case "minecraft:lit_pumpkin", "minecraft:torch", "minecraft:chest", "minecraft:ender_chest", "minecraft:crafting_table",
-                     "minecraft:furnace", "minecraft:hopper", "minecraft:brewing_stand", "minecraft:anvil", "minecraft:enchanting_table", "minecraft:tnt" -> ITEMS;
-                default -> item.block() ? CONSTRUCTION : ITEMS;
-            };
-        }
     }
 
     private static void writeCreativeStack(ByteBuf output, BedrockInventory.ItemStack item) {
