@@ -693,9 +693,10 @@ public final class BedrockPacketCodec {
         float deltaZ = payload.readFloatLE();
 
         BedrockInventory.ItemUse itemUse = readFlag(payload) ? BedrockInventoryCodec.packedUse(payload) : null;
-        var stackRequest = readFlag(payload) ? StackPackets.readOne(payload) : null;
-        if (inputFlags.contains(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST) != (stackRequest != null))
+        boolean hasStackRequest = readFlag(payload);
+        if (inputFlags.contains(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST) != hasStackRequest)
             throw new IllegalArgumentException("Mismatched stack request flag");
+        var stackRequest = hasStackRequest ? StackPackets.readOne(payload) : null;
 
         List<PlayerAuthInputPacket.BlockAction> blockActions = List.of();
         if (readFlag(payload)) {
@@ -753,7 +754,8 @@ public final class BedrockPacketCodec {
     }
 
     private static ByteBuf encodePlayerAuthInput(PlayerAuthInputPacket packet) {
-        if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST) != (packet.stackRequest() != null))
+        boolean hasStackRequest = packet.stackRequest() != null;
+        if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_PERFORM_ITEM_STACK_REQUEST) != hasStackRequest)
             throw new IllegalArgumentException("Mismatched stack request flag");
 
         ByteBuf output = Unpooled.buffer(160);
@@ -783,8 +785,8 @@ public final class BedrockPacketCodec {
 
         output.writeBoolean(packet.itemUse() != null);
         if (packet.itemUse() != null) BedrockInventoryCodec.writePackedUse(output, packet.itemUse());
-        output.writeBoolean(packet.stackRequest() != null);
-        if (packet.stackRequest() != null) packet.stackRequest().write(output);
+        output.writeBoolean(hasStackRequest);
+        if (hasStackRequest) packet.stackRequest().write(output);
 
         boolean hasBlockActions = packet.hasInputFlag(PlayerAuthInputPacket.FLAG_PERFORM_BLOCK_ACTIONS);
         output.writeBoolean(hasBlockActions);

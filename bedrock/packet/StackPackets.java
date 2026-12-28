@@ -200,6 +200,7 @@ public final class StackPackets {
     }
 
     public static final class UnsupportedAction extends RuntimeException {
+        @java.io.Serial
         private static final long serialVersionUID = 1L;
         public final int id;
         UnsupportedAction(int id) {

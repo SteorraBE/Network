@@ -47,12 +47,14 @@ final class SessionTravel {
 
     private synchronized Trip reserve(SteorraPlayer actor, World target, BlockPosition origin, Consumer<Boolean> result) {
         if (closed || active != null || target == null || session.transport.isClosed()) return null;
-        synchronized (target) {
-            if (target.closed()) return null;
-            var trip = new Trip(actor, target, origin, result);
+        var trip = new Trip(actor, target, origin, result);
+        try {
             retain(target, trip.spawn);
-            return active = trip;
+        } catch (IllegalStateException failure) {
+            if (target.closed()) return null;
+            throw failure;
         }
+        return active = trip;
     }
 
     private static void retain(World world, BlockPosition p) {
