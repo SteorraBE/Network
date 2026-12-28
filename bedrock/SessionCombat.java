@@ -35,7 +35,26 @@ final class SessionCombat {
     private static final long INTERACTION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
     final BedrockFallTracker fallTracker = new BedrockFallTracker();
     private final java.util.Random combatRandom = new java.util.Random();
-    private long lastMeleeAttemptNanos;
+    private final SwingCooldown swings = new SwingCooldown();
+
+    static final class SwingCooldown {
+        private static final long RETRY_INTERVAL = TimeUnit.MILLISECONDS.toNanos(50);
+        private long lastSwing;
+        private long lastMobCheck;
+
+        boolean begin(long now, long interval, boolean mob) {
+            if (lastSwing != 0 && now - lastSwing < interval) return false;
+            if (mob) {
+                if (lastMobCheck != 0 && now - lastMobCheck < Math.min(interval, RETRY_INTERVAL)) return false;
+                lastMobCheck = now;
+            } else lastSwing = now;
+            return true;
+        }
+
+        void landed(long now) { lastSwing = now; }
+        void reset() { lastSwing = lastMobCheck = 0; }
+    }
+
     private long lastInteractionNanos;
     private long lastHostileHitNanos;
     private long lastMeleeHitNanos;
@@ -125,18 +144,19 @@ final class SessionCombat {
         boolean mob = session.tracking.mobView.sees(attack.targetRuntimeId());
         if (!mob && !(pvpEnabled() && session.tracking.playerView.sees(attack.targetRuntimeId()))) return;
         long now = System.nanoTime();
-        if (lastMeleeAttemptNanos != 0 && now - lastMeleeAttemptNanos < CombatSettings.current().swingNanos()) return;
-        lastMeleeAttemptNanos = now;
+        if (!swings.begin(now, CombatSettings.current().swingNanos(), mob)) return;
         session.survival.setEating(null);
         if (mob) {
             var attacker = session.playerSnapshot();
             var hit = session.playerTracker.attackMob(attacker, attack.targetRuntimeId(), now, session.storage,
                     session.player.heldItem());
             if (hit.isPresent()) {
+                swings.landed(now);
                 onMeleeHit(attacker.equipment());
             }
+        } else {
+            session.playerTracker.attack(session, session.currentWorld, attack.targetRuntimeId());
         }
-        else session.playerTracker.attack(session, session.currentWorld, attack.targetRuntimeId());
     }
 
     void onMeleeHit(BedrockInventory.Equipment used) {
@@ -441,6 +461,6 @@ final class SessionCombat {
 
     void resetAfterRespawn() {
         lastMeleeHitNanos = lastArrowHitNanos = lastHostileHitNanos = System.nanoTime();
-        lastMeleeAttemptNanos = 0;
+        swings.reset();
     }
 }
