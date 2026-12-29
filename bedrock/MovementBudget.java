@@ -14,9 +14,17 @@ final class MovementBudget {
         horizontal = Math.min(HORIZONTAL_BURST, horizontal + elapsed * (survival ? 13 : 32));
         ascent = Math.min(4, ascent + elapsed * (survival ? 11 : 32));
         double distance = Math.hypot(dx, dz);
-        if (distance > horizontal || dy > ascent) return false;
-        horizontal -= distance;
+        return distance <= horizontal && dy <= ascent;
+    }
+
+    void consume(double dx, double dy, double dz) {
+        horizontal -= Math.hypot(dx, dz);
         ascent -= Math.max(0, dy);
-        return true;
+    }
+
+    void reset() {
+        horizontal = HORIZONTAL_BURST;
+        ascent = 4;
+        started = false;
     }
 }

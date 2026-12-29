@@ -33,7 +33,7 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
             close("connection limit");
             return;
         }
-        var timeout = context.executor().scheduleAtFixedRate(session::checkLogin, 1, 1, TimeUnit.SECONDS);
+        var timeout = context.executor().scheduleAtFixedRate(session::checkConnection, 1, 1, TimeUnit.SECONDS);
         channel.closeFuture().addListener(future -> timeout.cancel(false));
         context.fireChannelActive();
     }
@@ -70,8 +70,21 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
     }
 
     @Override
+    public boolean scheduleNanos(Runnable task, long delay) {
+        if (isClosed()) return false;
+        channel.eventLoop().schedule(task, delay, TimeUnit.NANOSECONDS);
+        return true;
+    }
+
+    @Override
     public void execute(Runnable task) {
         if (channel.isOpen()) channel.eventLoop().execute(task);
+    }
+
+    @Override
+    public void executeCombat(Runnable task) {
+        if (channel.eventLoop().inEventLoop() && channel.isActive()) task.run();
+        else execute(task);
     }
 
     @Override
@@ -88,6 +101,26 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
     @Override
     public void sendBatch(byte[] batch) {
         channel.writeAndFlush(Unpooled.wrappedBuffer(batch)).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
+    }
+
+    @Override
+    public int chunkStreamByteBudget() {
+        var stats = channel.sctpStats();
+        return stats == null ? 16 * 1024 : terrainBudget(stats.sendQueueBytes(), stats.congestionWindow());
+    }
+
+    static int terrainBudget(long queued, long window) {
+        long limit = window > 0 ? Math.clamp(window / 2, 8192L, 32768L) : 16384L;
+        return (int) Math.min(16384L, limit - Math.clamp(queued, 0L, limit));
+    }
+
+    @Override
+    public String connectionMetrics() {
+        var stats = channel.sctpStats();
+        if (stats == null) return "NetherNet | RTT unavailable";
+        long ms = stats.rtt().toMillis();
+        return "NetherNet | RTT " + (ms > 0 ? ms + " ms" : "pending")
+                + " | Send queue " + stats.sendQueueBytes() + " B | Timeouts " + stats.dataTimeouts();
     }
 
     @Override

@@ -49,6 +49,10 @@ final class BedrockPlayerMovement {
             if (!PlayerCollision.collides(world, player.x() + dx * fraction, fromY + dy * fraction,
                     player.z() + dz * fraction, height)) continue;
 
+            if (dx != 0 && dz != 0 && dx * dx + dz * dz <= PlayerCollision.WIDTH * PlayerCollision.WIDTH
+                    && Math.abs(dy) <= 0.6 && PlayerCollision.canSlideAroundCorner(world,
+                    player.x(), fromY, player.z(), input.positionX(), toY, input.positionZ(), height)) return false;
+
             double maxRise = ticks > 1 ? 1.25 : 0.6;
             if (Math.abs(dy) <= 0.025 || Math.abs(dy) > maxRise) return true;
             double upperY = Math.max(fromY, toY);

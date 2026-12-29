@@ -101,6 +101,13 @@ public final class RakNetSession implements BedrockTransport {
     }
 
     @Override
+    public boolean scheduleNanos(Runnable task, long delay) {
+        if (isClosed()) return false;
+        context.executor().schedule(task, delay, TimeUnit.NANOSECONDS);
+        return true;
+    }
+
+    @Override
     public void execute(Runnable task) {
         context.executor().execute(task);
     }
@@ -200,7 +207,7 @@ public final class RakNetSession implements BedrockTransport {
             return;
         }
 
-        bedrockSession.checkLogin();
+        bedrockSession.checkConnection();
         if (state == State.CLOSED) return;
         long timeout = state == State.CONNECTED
                 ? RakNetConstants.SESSION_TIMEOUT_MILLIS

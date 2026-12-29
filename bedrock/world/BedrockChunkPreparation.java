@@ -164,7 +164,7 @@ public final class BedrockChunkPreparation implements AutoCloseable {
         }
 
         public byte[] batch() { return batch.clone(); }
-        int batchLength() { return batch.length; }
+        public int batchLength() { return batch.length; }
 
         public boolean isCurrent(World world) {
             Chunk source = chunk.get();

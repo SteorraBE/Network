@@ -95,6 +95,14 @@ final class BedrockPlayerView {
         listed.putAll(present);
     }
 
+    void move(Snapshot current, long tick, Consumer<BedrockPacket> send) {
+        var previous = visible.get(current.runtimeId());
+        if (previous == null || !current.sameAppearanceAndChunk(previous)
+                || previous.position().equals(current.position())) return;
+        send.accept(current.movePlayer(tick));
+        visible.put(current.runtimeId(), current);
+    }
+
     boolean sees(long runtimeId) {
         return visible.containsKey(runtimeId);
     }

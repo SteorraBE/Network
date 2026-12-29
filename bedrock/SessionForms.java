@@ -3,6 +3,9 @@ package com.jaiden.steorra.core.network.bedrock;
 import com.jaiden.steorra.api.event.InventoryTransactionEvent;
 import com.jaiden.steorra.api.event.PlayerScreenSelectEvent;
 import com.jaiden.steorra.api.plugin.PluginScreen;
+import com.jaiden.steorra.api.nbt.CompoundTag;
+import com.jaiden.steorra.api.nbt.StringTag;
+import com.jaiden.steorra.core.gameplay.BuildingStorage.SignText;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.core.gameplay.BlockAttachments;
@@ -74,7 +77,26 @@ final class SessionForms {
     private void handleSignEdit(BedrockForms.Response response) {
         var editor = signEditor;
         signEditor = null;
-        var text = SignEditor.parse(response.value());
+        applySign(editor, SignEditor.parse(response.value()));
+    }
+
+    void blockSign(BlockPosition pos, CompoundTag tag) {
+        var editor = signEditor;
+        if (editor == null || !editor.position().equals(pos)) return;
+        if (!(tag.value().get("FrontText") instanceof CompoundTag front)
+                || !(front.value().get("Text") instanceof StringTag value)
+                || value.value().indexOf(0xa7) >= 0) return;
+        SignText text;
+        try {
+            text = new SignText(value.value());
+        } catch (IllegalArgumentException invalid) {
+            return;
+        }
+        signEditor = null;
+        applySign(editor, text);
+    }
+
+    private void applySign(SignEditor editor, SignText text) {
         var pos = editor.position();
         if (text == null || session.storage == null || session.currentWorld != editor.world() || !session.canBuild()
                 || !session.player.alive() || !session.chunks.isWatching(pos) || !BedrockBuilding.inReach(session.player, pos)

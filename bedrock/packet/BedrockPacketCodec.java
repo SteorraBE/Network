@@ -118,6 +118,14 @@ public final class BedrockPacketCodec {
                 requireFullyRead(payload, "EmoteList");
                 yield new EmoteListPacket(actor, ids);
             }
+            case BedrockProtocol.ACTOR_EVENT_PACKET -> {
+                long actor = BedrockBinary.readUnsignedVarLong(payload);
+                int eventId = payload.readUnsignedByte();
+                int data = BedrockBinary.readVarInt(payload);
+                var position = readFlag(payload) ? LevelSoundEventPacket.Position.read(payload) : null;
+                requireFullyRead(payload, "ActorEvent");
+                yield new ActorEventPacket(actor, eventId, data, position);
+            }
             case BedrockProtocol.PLAYER_ACTION_PACKET -> decodePlayerAction(payload);
             case BedrockProtocol.SET_ACTOR_MOTION_PACKET -> decodeSetActorMotion(payload);
             case BedrockProtocol.SET_ACTOR_LINK_PACKET -> decodeSetActorLink(payload);
@@ -134,7 +142,7 @@ public final class BedrockPacketCodec {
             case BedrockProtocol.PLAYER_AUTH_INPUT_PACKET -> decodePlayerAuthInput(payload);
             case BedrockProtocol.PACKET_VIOLATION_WARNING_PACKET -> decodePacketViolationWarning(payload);
             case BedrockProtocol.SERVERBOUND_LOADING_SCREEN_PACKET -> decodeServerboundLoadingScreen(payload);
-            default -> null;
+            default -> ClientRequests.decode(packetId, payload);
         };
     }
 
@@ -199,6 +207,7 @@ public final class BedrockPacketCodec {
         if (packet instanceof BedrockScoreboard.Display display) return BedrockScoreboard.encode(display);
         if (packet instanceof BedrockScoreboard.Scores scores) return BedrockScoreboard.encode(scores);
         if (packet instanceof BedrockScoreboard.Remove remove) return BedrockScoreboard.encode(remove);
+        if (packet instanceof ClientRequests reply) return ClientRequests.encode(reply);
         if (packet instanceof TextPacket message) return encodeText(message);
         if (packet instanceof BedrockCommands.Available commands) return BedrockCommands.encodeAvailable(commands);
         if (packet instanceof BedrockForms.Request form) return BedrockForms.encode(form.id(), form.json());
@@ -367,9 +376,11 @@ public final class BedrockPacketCodec {
         if (packet instanceof ActorEventPacket event) {
             ByteBuf output = Unpooled.buffer();
             BedrockBinary.writeUnsignedVarLong(output, event.runtimeId());
-            output.writeByte(event.type().id());
-            BedrockBinary.writeVarInt(output, 0);
-            return output.writeBoolean(false);
+            output.writeByte(event.eventId());
+            BedrockBinary.writeVarInt(output, event.data());
+            output.writeBoolean(event.fireAt() != null);
+            if (event.fireAt() != null) event.fireAt().write(output);
+            return output;
         }
         if (packet instanceof DisconnectPacket disconnect) {
             ByteBuf output = Unpooled.buffer();
@@ -466,7 +477,8 @@ public final class BedrockPacketCodec {
             BedrockBinary.writeVarInt(output, change.dimensionId());
             output.writeFloatLE(change.x()).writeFloatLE(change.y()).writeFloatLE(change.z());
             output.writeBoolean(change.respawn());
-            output.writeBoolean(false);
+            output.writeBoolean(change.loadingScreenId() != null);
+            if (change.loadingScreenId() != null) output.writeIntLE(change.loadingScreenId());
             return output;
         }
         if (packet instanceof SetPlayerGameTypePacket gameType) {
@@ -1013,9 +1025,9 @@ public final class BedrockPacketCodec {
         float y = payload.readFloatLE();
         float z = payload.readFloatLE();
         boolean respawn = readFlag(payload);
-        if (readFlag(payload)) payload.readUnsignedIntLE();
+        Integer screenId = readFlag(payload) ? payload.readIntLE() : null;
         requireFullyRead(payload, "ChangeDimension");
-        return new ChangeDimensionPacket(dimensionId, x, y, z, respawn);
+        return new ChangeDimensionPacket(dimensionId, x, y, z, respawn, screenId);
     }
 
     private static RespawnPacket decodeRespawn(ByteBuf payload) {

@@ -1,0 +1,77 @@
+name: Network tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      server_ref:
+        description: SteorraBE branch, tag or commit to test against
+        default: main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-tests-${{ github.event_name }}-${{ github.ref }}-${{ inputs.server_ref || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: SteorraBE
+    steps:
+      - name: Check out Network
+        uses: actions/checkout@v7
+        with:
+          path: Network
+          persist-credentials: false
+      - name: Check out SteorraBE
+        uses: actions/checkout@v7
+        with:
+          repository: SteorraBE/SteorraBE
+          ref: ${{ inputs.server_ref || 'main' }}
+          path: SteorraBE
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: SteorraBE/steorra/pom.xml
+      - name: Run tests on Linux
+        if: runner.os == 'Linux'
+        run: sh mvnw -B -ntp -f steorra/pom.xml clean test
+      - name: Run tests on Windows
+        if: runner.os == 'Windows'
+        run: .\mvnw.cmd -B -ntp -f steorra/pom.xml clean test
+      - name: Verify Network tests ran
+        shell: pwsh
+        run: |
+          $reports = Get-ChildItem steorra/target/surefire-reports -Filter 'TEST-com.jaiden.steorra.core.network.*.xml'
+          $count = 0
+          foreach ($report in $reports) {
+            $suite = ([xml](Get-Content -LiteralPath $report.FullName -Raw)).testsuite
+            $count += [int]$suite.tests - [int]$suite.skipped
+          }
+          if ($count -eq 0) { throw 'No Network tests ran. Check the SteorraBE revision.' }
+          "Passed $count Network tests." >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: network-tests-${{ matrix.os }}
+          path: SteorraBE/steorra/target/surefire-reports/
+          if-no-files-found: warn

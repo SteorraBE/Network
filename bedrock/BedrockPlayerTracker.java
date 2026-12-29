@@ -303,8 +303,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         var world = player.world();
         findSession(player.uniqueId()).ifPresent(session -> session.transport.execute(() -> {
             if (!session.canTravel(player) || session.currentWorld != world || session.movement.awaitingTeleport) return;
-            session.sendPacket(new com.jaiden.steorra.core.network.bedrock.packet.SetActorMotionPacket(
-                    player.entityRuntimeId(), x, y, z, player.inputTick()), true);
+            session.movement.sendMotion(x, y, z);
         }));
     }
 
@@ -412,7 +411,21 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
 
     void update(BedrockSession session, Snapshot snapshot) {
         Snapshot previous = players.replace(session, snapshot);
-        if (previous != null && !previous.equals(snapshot)) refreshViews();
+        if (previous == null || previous.equals(snapshot)) return;
+        if (!snapshot.sameAppearanceAndChunk(previous)) {
+            refreshViews();
+            return;
+        }
+        if (snapshot.position().equals(previous.position())) return;
+        session.tracking.broadcastMovement(this, System.nanoTime());
+    }
+
+    void notifyMovement(BedrockSession session) {
+        var snapshot = players.get(session);
+        if (snapshot == null || !snapshot.alive() || snapshot.gameMode() == 6) return;
+        players.forEach((viewer, state) -> {
+            if (viewer != session && state.world() == snapshot.world()) viewer.tracking.scheduleMovement(session);
+        });
     }
 
     void leave(BedrockSession session) {
@@ -811,6 +824,13 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
     record Snapshot(World world, PlayerListPacket.Entry entry, long runtimeId, int gameMode, boolean alive,
                     Position position, PlayerActorDataPacket metadata, BedrockInventory.Equipment equipment,
                     BedrockInventory.ArmorEquipment armor, long descendingSince, int strength, int weakness) {
+        boolean sameAppearanceAndChunk(Snapshot other) {
+            return world == other.world && runtimeId == other.runtimeId && gameMode == other.gameMode
+                    && alive == other.alive && position.chunk().equals(other.position.chunk())
+                    && entry.equals(other.entry) && metadata.equals(other.metadata)
+                    && equipment.equals(other.equipment) && armor.equals(other.armor);
+        }
+
         boolean canBeTargeted() {
             return alive && SteorraPlayer.isSurvivalOrAdventure(gameMode);
         }

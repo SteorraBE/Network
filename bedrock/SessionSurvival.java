@@ -324,6 +324,12 @@ final class SessionSurvival {
         return eating != null;
     }
 
+    boolean usingHeldConsumable() {
+        return eating != null && eating.slot() == session.player.selectedSlot()
+                && eating.stack().sameKind(session.player.heldItem())
+                && System.nanoTime() - eating.started() <= FOOD_USE_TIMEOUT;
+    }
+
     boolean isEating(int slot) {
         return eating != null && eating.slot() == slot;
     }

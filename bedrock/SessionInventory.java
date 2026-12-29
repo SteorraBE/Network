@@ -160,6 +160,26 @@ final class SessionInventory {
         int material = ItemRegistry.materialIndex(block.identifier());
         if (material < 0 || !ItemRegistry.MATERIALS.get(material).block()) return;
 
+        pickMaterial(material, request.hotbarSize(), request.withData());
+    }
+
+    void pickActor(com.jaiden.steorra.core.network.bedrock.packet.ClientRequests.PickActor pick) {
+        if (!session.canUseInventory() || hasOpenWindow() || session.playerTracker == null
+                || pick.slot() != session.player.selectedSlot() || !session.tracking.mobView.sees(pick.id())
+                || !picks.take(1, System.nanoTime())) return;
+        for (var mob : session.playerTracker.mobs()) {
+            if (mob.runtimeId() != pick.id() || mob.world() != session.currentWorld || mob.health() <= 0) continue;
+            if (!BedrockMelee.canReachMob(session.playerSnapshot(), mob)) return;
+            int material = ItemRegistry.materialIndex(mob.species().identifier() + "_spawn_egg");
+            if (material >= 0) pickMaterial(material, BuildingHotbar.SIZE, pick.withData());
+            else sendHotbarSelection();
+            return;
+        }
+    }
+
+    private void pickMaterial(int material, int size, boolean withData) {
+        var actor = session.player;
+        var world = session.currentWorld;
         var before = actor.inventory();
         var contents = before.contents();
         if (contents.cursor().count() != 0) return;
@@ -180,13 +200,13 @@ final class SessionInventory {
             if (empty < 0 && slots.get(i).count() == 0) empty = i;
         }
         if (source < 0 && mode != 1) return;
-        int target = source >= 0 && source < request.hotbarSize() ? source
-                : empty >= 0 && empty < request.hotbarSize() ? empty : selected;
-        if (target >= request.hotbarSize()) return;
+        int target = source >= 0 && source < size ? source
+                : empty >= 0 && empty < size ? empty : selected;
+        if (target >= size) return;
         var after = contents;
         if (source != target) {
             if (source < 0) {
-                if (empty < 0 || request.withData()) return;
+                if (empty < 0 || withData) return;
                 var item = new BuildingInventory.Stack(material, 1);
                 if (BedrockBuilding.stack(world, item, session.blockRuntimeIds).itemId() == 0) return;
                 if (empty != target) after = after.withSlot(empty, slots.get(target));

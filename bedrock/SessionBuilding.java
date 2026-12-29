@@ -9,6 +9,7 @@ import com.jaiden.steorra.api.event.PlayerBlockInteractEvent;
 import com.jaiden.steorra.api.event.PlayerBlockPlaceEvent;
 import com.jaiden.steorra.api.event.PlayerItemUseEvent;
 import com.jaiden.steorra.api.world.BlockPosition;
+import com.jaiden.steorra.api.world.WorldManager;
 import com.jaiden.steorra.core.Server;
 import com.jaiden.steorra.core.gameplay.BlockAttachments;
 import com.jaiden.steorra.core.gameplay.Brewing;
@@ -18,6 +19,7 @@ import com.jaiden.steorra.core.gameplay.Crop;
 import com.jaiden.steorra.core.gameplay.EquipmentWorkstation;
 import com.jaiden.steorra.core.gameplay.FurnaceState;
 import com.jaiden.steorra.core.gameplay.HopperTransfers;
+import com.jaiden.steorra.core.gameplay.MobSpecies;
 import com.jaiden.steorra.core.gameplay.PlayerBlockBreakProcessor;
 import com.jaiden.steorra.core.gameplay.WheatFarming;
 import com.jaiden.steorra.core.gameplay.block.MiningTool;
@@ -247,13 +249,23 @@ final class SessionBuilding {
             handleBucketUse(use, clicked, bucket);
             return;
         }
+        if (use.item().itemId() == ItemRegistry.vanillaRuntimeId("minecraft:ender_eye")) {
+            var server = Server.getInstance();
+            if (server != null) insertEye(use, clicked, server.getWorldManager());
+            return;
+        }
         if (use.item().itemId() == ItemRegistry.FLINT_AND_STEEL_ITEM_ID) {
-            handleFlintAndSteel(use, clicked);
+            var server = Server.getInstance();
+            handleFlintAndSteel(use, clicked, server == null ? null : server.getWorldManager());
             return;
         }
         if (!session.canBuild()) return;
         if (useToolOnBlock(use, clicked)) return;
         int material = ItemRegistry.materialIndex(use.item().itemId());
+        if (material >= 0 && ItemRegistry.MATERIALS.get(material).identifier().endsWith("_spawn_egg")) {
+            useSpawnEgg(use, clicked, material);
+            return;
+        }
         var crop = material < 0 ? null : Crop.fromSeed(ItemRegistry.MATERIALS.get(material).identifier());
         if (material == ItemRegistry.materialIndex(Crop.BONE_MEAL)
                 && use.hand() == BedrockInventory.ItemUse.MAIN_HAND && use.slot() == session.player.selectedSlot()
@@ -358,7 +370,53 @@ final class SessionBuilding {
         return true;
     }
 
-    private void handleFlintAndSteel(BedrockInventory.ItemUse use, BlockPosition clicked) {
+    void insertEye(BedrockInventory.ItemUse use, BlockPosition clicked, WorldManager worlds) {
+        var player = session.player;
+        var world = session.currentWorld;
+        if (!session.canBuild() || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
+                || use.slot() != player.selectedSlot() || !BedrockBuilding.inReach(player, clicked)
+                || use.item().itemId() != ItemRegistry.vanillaRuntimeId("minecraft:ender_eye")) return;
+        var edits = Portals.insertEye(worlds, world, clicked);
+        if (edits.isEmpty()) return;
+        var before = player.inventory();
+        int mode = player.gameMode();
+        if (BedrockBuilding.stack(player, use.slot(), session.blockRuntimeIds).itemId() != use.item().itemId()) return;
+        if (!allowInteract(clicked, edits.getFirst().previousState())
+                || !allowPlace(edits, PlayerBlockPlaceEvent.Cause.ITEM)) {
+            session.sendPacket(TextPacket.raw("Portal activation is not allowed here."), true);
+        } else {
+            boolean activated;
+            synchronized (player) {
+                activated = player.inventory() == before && player.gameMode() == mode && player.world() == world
+                        && player.alive() && !player.closed() && Portals.activate(worlds, world, clicked, edits);
+                if (activated) player.useHeldItem(use.slot(), use.item().itemId());
+            }
+            if (activated) {
+                completePlacement(edits);
+                session.publishPlayerState();
+            }
+        }
+        session.chunks.sendAuthoritativeBlock(clicked);
+        session.inventory.sendBuildingInventory(false);
+    }
+
+    private void useSpawnEgg(BedrockInventory.ItemUse use, BlockPosition clicked, int material) {
+        var player = session.player;
+        if (player.gameMode() != 1 || session.playerTracker == null || session.movement.awaitingTeleport
+                || session.inventory.hasOpenWindow() || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
+                || use.slot() != player.selectedSlot() || player.heldItem().materialIndex() != material
+                || !session.chunks.isWatching(clicked) || !BedrockBuilding.inReach(player, clicked)) return;
+        var target = BedrockBuilding.placementTarget(player, use);
+        if (target == null || !session.chunks.isWatching(target) || !BedrockBuilding.inReach(player, target)) return;
+        var world = session.currentWorld;
+        var species = MobSpecies.byName(ItemRegistry.MATERIALS.get(material).identifier().replace("_spawn_egg", ""));
+        if (species == null || !allowInteract(clicked, BlockAttachments.state(world, clicked))
+                || !allowInteract(target, BlockAttachments.state(world, target)) || !session.buildingReady()
+                || session.currentWorld != world || player.gameMode() != 1 || player.heldItem().materialIndex() != material) return;
+        session.playerTracker.summon(species, world, target.x() + 0.5F, target.y(), target.z() + 0.5F);
+    }
+
+    void handleFlintAndSteel(BedrockInventory.ItemUse use, BlockPosition clicked, WorldManager worlds) {
         if (!session.canBuild() || session.storage == null || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
                 || !BuildingHotbar.validSlot(use.slot()) || !BedrockBuilding.inReach(session.player, clicked)
                 || session.player.selectedSlot() != use.slot()) return;
@@ -371,15 +429,9 @@ final class SessionBuilding {
         } else {
             var target = BedrockBuilding.placementTarget(session.player, use);
             if (target != null && BedrockBuilding.inReach(session.player, target)
-                    && BlockAttachments.state(session.currentWorld, target).identifier().equals("minecraft:air")) {
-                var support = BlockAttachments.below(target);
-                if (!BlockAttachments.inside(session.currentWorld, support)) return;
-                String supportId = BlockAttachments.state(session.currentWorld, support).identifier();
-                if (supportId.equals("minecraft:air") || supportId.contains("water")
-                        || supportId.contains("lava") || supportId.equals("minecraft:fire")) return;
-                var server = Server.getInstance();
-                if (server != null && server.getWorldManager() != null) {
-                    var worlds = server.getWorldManager();
+                    && (BlockAttachments.state(session.currentWorld, target).identifier().equals("minecraft:air")
+                    || BlockAttachments.state(session.currentWorld, target).identifier().equals("minecraft:fire"))) {
+                if (worlds != null) {
                     var edits = Portals.ignition(worlds, session.currentWorld, target);
                     if (!edits.isEmpty()) {
                         if (allowPlace(edits, PlayerBlockPlaceEvent.Cause.ITEM)
@@ -387,13 +439,21 @@ final class SessionBuilding {
                             completePlacement(edits);
                             session.player.wearSelectedDurableItem();
                             session.publishPlayerState();
-                        } else session.chunks.sendAuthoritativeBlock(target);
+                        } else {
+                            session.sendPacket(TextPacket.raw("Could not activate this portal. Check build permissions and the frame."), true);
+                            session.chunks.sendAuthoritativeBlock(target);
+                        }
                         session.inventory.sendBuildingInventory(false);
                         return;
                     }
                 }
                 var before = BlockAttachments.state(session.currentWorld, target);
-                var fire = session.currentWorld.blockStates().type("minecraft:fire").defaultState();
+                if (!before.identifier().equals("minecraft:air")) return;
+                var fire = session.storage.firePlacement(target);
+                if (fire == null) {
+                    session.chunks.sendAuthoritativeBlock(target);
+                    return;
+                }
                 var edit = new PlayerBlockPlaceEvent.Edit(target, before, fire);
                 if (allowPlace(List.of(edit), PlayerBlockPlaceEvent.Cause.ITEM)) {
                     ignited = session.currentWorld.compareAndSetBlockStateId(target,

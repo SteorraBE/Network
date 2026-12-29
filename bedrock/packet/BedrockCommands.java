@@ -5,12 +5,23 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
 import java.util.List;
+import com.jaiden.steorra.api.command.CommandOverload;
+import com.jaiden.steorra.api.command.CommandParameter;
 
 public final class BedrockCommands {
     public static final int AVAILABLE_COMMANDS = 0x4c;
     public static final int COMMAND_REQUEST = 0x4d;
     private static final int NOT_CHEAT = 0x80;
-    private static final int RAW_TEXT_SYMBOL = 0x100000 | 70;
+    private static int symbol(CommandParameter.Type type) {
+        return 0x100000 | switch (type) {
+            case INTEGER -> 1;
+            case FLOAT -> 3;
+            case PLAYER -> 8;
+            case STRING -> 56;
+            case POSITION -> 65;
+            case TEXT -> 70;
+        };
+    }
 
     private BedrockCommands() {}
 
@@ -18,7 +29,16 @@ public final class BedrockCommands {
         @Override public int packetId() { return COMMAND_REQUEST; }
     }
 
-    public record Entry(String name, String description, boolean takesArguments) {}
+    public record Entry(String name, String description, boolean takesArguments, List<CommandOverload> overloads) {
+        public Entry {
+            overloads = overloads.isEmpty() ? List.of(takesArguments
+                    ? new CommandOverload(CommandParameter.optional("arguments", CommandParameter.Type.TEXT))
+                    : new CommandOverload()) : List.copyOf(overloads);
+        }
+        public Entry(String name, String description, boolean takesArguments) {
+            this(name, description, takesArguments, List.of());
+        }
+    }
 
     public record Available(List<Entry> entries) implements BedrockPacket {
         public Available { entries = List.copyOf(entries); }
@@ -48,11 +68,14 @@ public final class BedrockCommands {
             BedrockBinary.writeString(output, "any");
             output.writeIntLE(-1);
             output.writeByte(0);
-            output.writeByte(1).writeBoolean(false);
-            output.writeByte(entry.takesArguments() ? 1 : 0);
-            if (entry.takesArguments()) {
-                BedrockBinary.writeString(output, "arguments");
-                output.writeIntLE(RAW_TEXT_SYMBOL).writeBoolean(true).writeByte(0);
+            BedrockBinary.writeUnsignedVarInt(output, entry.overloads().size());
+            for (var overload : entry.overloads()) {
+                output.writeBoolean(false);
+                BedrockBinary.writeUnsignedVarInt(output, overload.parameters().size());
+                for (var parameter : overload.parameters()) {
+                    BedrockBinary.writeString(output, parameter.name());
+                    output.writeIntLE(symbol(parameter.type())).writeBoolean(parameter.optional()).writeByte(0);
+                }
             }
         }
         return output.writeZero(2);

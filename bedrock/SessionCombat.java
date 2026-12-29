@@ -20,7 +20,6 @@ import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.DeathInfoPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.MobEffectPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerAuthInputPacket;
-import com.jaiden.steorra.core.network.bedrock.packet.SetActorMotionPacket;
 import com.jaiden.steorra.core.player.ItemRegistry;
 import com.jaiden.steorra.core.player.PlayerCollision.HeatContact;
 import com.jaiden.steorra.core.player.PlayerCollision;
@@ -40,19 +39,32 @@ final class SessionCombat {
     static final class SwingCooldown {
         private static final long RETRY_INTERVAL = TimeUnit.MILLISECONDS.toNanos(50);
         private long lastSwing;
-        private long lastMobCheck;
+        private long lastCheck;
+        private boolean applying;
 
-        boolean begin(long now, long interval, boolean mob) {
-            if (lastSwing != 0 && now - lastSwing < interval) return false;
-            if (mob) {
-                if (lastMobCheck != 0 && now - lastMobCheck < Math.min(interval, RETRY_INTERVAL)) return false;
-                lastMobCheck = now;
-            } else lastSwing = now;
+        synchronized boolean begin(long now, long interval) {
+            if (!ready(now, interval)) return false;
+            if (lastCheck != 0 && now - lastCheck < Math.min(interval, RETRY_INTERVAL)) return false;
+            lastCheck = now;
             return true;
         }
 
-        void landed(long now) { lastSwing = now; }
-        void reset() { lastSwing = lastMobCheck = 0; }
+        private boolean ready(long now, long interval) {
+            return !applying && (lastSwing == 0 || now - lastSwing >= interval);
+        }
+
+        synchronized boolean reserve(long sent, long interval) {
+            if (!ready(sent, interval)) return false;
+            applying = true;
+            return true;
+        }
+
+        synchronized void finish(long sent, boolean landed) {
+            if (landed) lastSwing = sent;
+            applying = false;
+        }
+
+        synchronized void reset() { lastSwing = lastCheck = 0; }
     }
 
     private long lastInteractionNanos;
@@ -60,7 +72,7 @@ final class SessionCombat {
     private long lastMeleeHitNanos;
     private long lastArrowHitNanos;
     long descendingSince;
-    boolean sprintReset;
+    boolean sprintBonusSpent;
 
     SessionCombat(BedrockSession session) {
         this.session = session;
@@ -144,16 +156,23 @@ final class SessionCombat {
         boolean mob = session.tracking.mobView.sees(attack.targetRuntimeId());
         if (!mob && !(pvpEnabled() && session.tracking.playerView.sees(attack.targetRuntimeId()))) return;
         long now = System.nanoTime();
-        if (!swings.begin(now, CombatSettings.current().swingNanos(), mob)) return;
+        long interval = CombatSettings.current().swingNanos();
+        if (!swings.begin(now, interval)) {
+            if (!mob) session.gameplayMetrics.record(GameplayMetrics.Event.COOLDOWN);
+            return;
+        }
         session.survival.setEating(null);
         if (mob) {
             var attacker = session.playerSnapshot();
-            var hit = session.playerTracker.attackMob(attacker, attack.targetRuntimeId(), now, session.storage,
-                    session.player.heldItem());
-            if (hit.isPresent()) {
-                swings.landed(now);
-                onMeleeHit(attacker.equipment());
+            if (!swings.reserve(now, interval)) return;
+            boolean landed = false;
+            try {
+                landed = session.playerTracker.attackMob(attacker, attack.targetRuntimeId(), now, session.storage,
+                        session.player.heldItem()).isPresent();
+            } finally {
+                swings.finish(now, landed);
             }
+            if (landed) onMeleeHit(attacker.equipment());
         } else {
             session.playerTracker.attack(session, session.currentWorld, attack.targetRuntimeId());
         }
@@ -162,11 +181,7 @@ final class SessionCombat {
     void onMeleeHit(BedrockInventory.Equipment used) {
         if (!session.buildingReady() || !session.player.takesSurvivalDamage() || !session.player.alive()) return;
         session.survival.exertAndSync(0.1F);
-        if (session.movement.sprinting()) {
-            sprintReset = true;
-            session.movement.updatePlayerActorData(false, BedrockPlayerMovement.breathing(session.player, session.movement.posture));
-            session.publishPlayerState();
-        }
+        if (session.movement.sprinting()) sprintBonusSpent = true;
         if (session.player.selectedSlot() != used.hotbarSlot()) return;
         var old = session.player.survivalInventory().slots().get(used.hotbarSlot());
         if (old.count() == 0 || !BedrockBuilding.stack(session.currentWorld, old, session.blockRuntimeIds).equals(used.item())) return;
@@ -185,20 +200,35 @@ final class SessionCombat {
         long victimEpoch = session.locationEpoch();
         var attacker = source.playerSnapshot();
         var target = session.playerTracker.snapshotOf(session);
-        if (target == null || !BedrockMelee.canHit(attacker, target)) return;
+        var metrics = source.gameplayMetrics;
+        boolean sprintBonus = attacker.metadata().sprinting() && !source.combat.sprintBonusSpent;
+        if (target == null || !BedrockMelee.canHit(attacker, target)) {
+            metrics.record(GameplayMetrics.Event.REACH);
+            return;
+        }
         var attackingPlayer = source.player;
         var weapon = attackingPlayer.heldItem();
-        session.transport.execute(() -> {
+        Runnable resolveHit = () -> {
             if (session.transport.isClosed() || !session.buildingReady() || session.currentWorld != world || !pvpEnabled()) return;
             long now = System.nanoTime();
             var settings = CombatSettings.current();
-            if (!settings.timely(sent, now) || sourceEpoch != source.locationEpoch() || victimEpoch != session.locationEpoch()
+            if (!settings.timely(sent, now)) {
+                metrics.record(GameplayMetrics.Event.EXPIRED);
+                return;
+            }
+            if (sourceEpoch != source.locationEpoch() || victimEpoch != session.locationEpoch()
                     || attackingPlayer.closed() || !attackingPlayer.alive() || !attackingPlayer.takesSurvivalDamage()
                     || attackingPlayer.world() != world || source.transport.isClosed()) return;
-            if (lastMeleeHitNanos != 0 && now - lastMeleeHitNanos < settings.hurtNanos()) return;
+            if (lastMeleeHitNanos != 0 && now - lastMeleeHitNanos < settings.hurtNanos()) {
+                metrics.record(GameplayMetrics.Event.IMMUNE);
+                return;
+            }
             var current = session.playerTracker.snapshotOf(source);
             var victim = session.playerSnapshot();
-            if (!BedrockMelee.canHit(current, victim)) return;
+            if (!BedrockMelee.canHit(current, victim)) {
+                metrics.record(GameplayMetrics.Event.REACH);
+                return;
+            }
             if (attackingPlayer.selectedSlot() != attacker.equipment().hotbarSlot()
                     || !weapon.equals(attackingPlayer.heldItem())) return;
             int damage = ItemRegistry.meleeDamage(attacker.equipment().item().itemId());
@@ -206,19 +236,41 @@ final class SessionCombat {
             if (weapon.count() > 0)
                 damage = EnchantmentRegistry.global().attackDamage(weapon, "minecraft:player", damage);
             damage = allowedPvPDamage(attackingPlayer, settings.pvpDamage(damage, false), false);
-            if (damage == 0) return;
             String cause = " was slain by " + attacker.entry().username() + ".";
-            damage = allowedDamage(damage, cause);
-            if (damage == 0 || !settings.timely(sent, System.nanoTime())
-                    || sourceEpoch != source.locationEpoch() || victimEpoch != session.locationEpoch()
+            if (damage != 0) damage = allowedDamage(damage, cause);
+            if (damage == 0) {
+                metrics.record(GameplayMetrics.Event.CANCELLED);
+                return;
+            }
+            if (!settings.timely(sent, System.nanoTime())) {
+                metrics.record(GameplayMetrics.Event.EXPIRED);
+                return;
+            }
+            if (sourceEpoch != source.locationEpoch() || victimEpoch != session.locationEpoch()
                     || !session.buildingReady() || session.movement.awaitingTeleport || source.transport.isClosed()
                     || attackingPlayer.closed() || attackingPlayer.selectedSlot() != attacker.equipment().hotbarSlot()
-                    || !weapon.equals(attackingPlayer.heldItem())
-                    || !BedrockMelee.canHit(session.playerTracker.snapshotOf(source), session.playerSnapshot())) return;
+                    || !weapon.equals(attackingPlayer.heldItem())) return;
+            if (!BedrockMelee.canHit(session.playerTracker.snapshotOf(source), session.playerSnapshot())) {
+                metrics.record(GameplayMetrics.Event.REACH);
+                return;
+            }
             long tick = session.player.inputTick();
-            long before = session.player.damageSequence();
-            boolean killed = damagePlayer(damage, cause, tick, DamageKind.MELEE, attackingPlayer);
+            var cooldown = source.combat.swings;
+            var defender = session.player;
+            long before = defender.damageSequence();
+            if (!cooldown.reserve(sent, settings.swingNanos())) {
+                metrics.record(GameplayMetrics.Event.COOLDOWN);
+                return;
+            }
+            boolean killed;
+            try {
+                killed = damagePlayer(damage, cause, tick, DamageKind.MELEE, attackingPlayer);
+            } finally {
+                cooldown.finish(sent, defender.damageSequence() != before);
+            }
             if (killed || session.player != null && session.player.damageSequence() != before) {
+                long finished = System.nanoTime();
+                metrics.record(GameplayMetrics.Event.HIT, finished, finished - sent);
                 lastMeleeHitNanos = now;
                 source.transport.execute(() -> {
                     if (source.locationEpoch() == sourceEpoch && source.player == attackingPlayer)
@@ -227,11 +279,22 @@ final class SessionCombat {
                 if (killed) return;
                 session.survival.setEating(null);
                 igniteOnHit(80 * Math.clamp(EnchantmentRegistry.level(weapon, "fire_aspect"), 0, 2));
-                double push = CombatSettings.current().meleePush(attacker.metadata().sprinting(),
+                double push = CombatSettings.current().meleePush(sprintBonus,
                         EnchantmentRegistry.level(weapon, "knockback"));
-                knockback(session.player.x() - current.position().x(), session.player.z() - current.position().z(), push, tick);
+                knockback(session.player.x() - current.position().x(), session.player.z() - current.position().z(), push);
             }
+        };
+        session.transport.executeCombat(() -> {
+            long delay = hitDelay(lastMeleeHitNanos, System.nanoTime(), CombatSettings.current().hurtNanos());
+            if (delay > 0 && session.transport.scheduleNanos(resolveHit, delay)) return;
+            resolveHit.run();
         });
+    }
+
+    static long hitDelay(long lastHit, long now, long immunity) {
+        if (lastHit == 0) return 0;
+        long remaining = immunity - (now - lastHit);
+        return remaining > 0 && remaining <= TimeUnit.MILLISECONDS.toNanos(25) ? remaining : 0;
     }
 
     private void igniteOnHit(int duration) {
@@ -244,14 +307,13 @@ final class SessionCombat {
                 BedrockPlayerMovement.breathing(session.player, session.movement.posture))) session.publishPlayerState();
     }
 
-    private void knockback(float dx, float dz, double push, long tick) {
+    private void knockback(float dx, float dz, double push) {
         var settings = CombatSettings.current();
         double length = Math.hypot(dx, dz);
         double scale = length > 0 ? push / length : 0;
         float lift = session.player.onGround() ? settings.groundLift() : settings.airLift();
         if (lift == 0 && scale == 0) return;
-        session.sendPacket(new SetActorMotionPacket(session.player.entityRuntimeId(), (float) (dx * scale), lift,
-                (float) (dz * scale), tick), true);
+        session.movement.sendKnockback((float) (dx * scale), lift, (float) (dz * scale));
     }
 
     void receiveMobStrike(long runtimeId) {
@@ -290,8 +352,7 @@ final class SessionCombat {
             int damage = Math.max(1, (int) Math.ceil((1 - distance / (power * 2)) * power * 5));
             if (damagePlayer(damage, " was blown up.", session.player.inputTick(), DamageKind.EXPLOSION, null)) return;
             double scale = distance > 0 ? (1 - distance / (power * 2)) / distance : 0;
-            session.sendPacket(new SetActorMotionPacket(session.player.entityRuntimeId(), (float) (dx * scale),
-                    (float) Math.max(0.2, dy * scale), (float) (dz * scale), session.player.inputTick()), true);
+            session.movement.sendMotion((float) (dx * scale), (float) Math.max(0.2, dy * scale), (float) (dz * scale));
         });
     }
 
@@ -321,7 +382,7 @@ final class SessionCombat {
             session.survival.setEating(null);
             if (flame) igniteOnHit(100);
             double push = settings.arrowPush() + settings.enchantBonus() * Math.clamp(punch, 0, 2);
-            if (push > 0) knockback(vx, vz, push, session.player.inputTick());
+            if (push > 0) knockback(vx, vz, push);
         });
     }
 
@@ -463,7 +524,7 @@ final class SessionCombat {
 
     void resetAttackState() {
         descendingSince = 0;
-        sprintReset = false;
+        sprintBonusSpent = false;
     }
 
     void resetAfterRespawn() {

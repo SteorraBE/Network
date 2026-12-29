@@ -119,6 +119,9 @@ final class BedrockBuilding {
             state = withProperties(world, state, use.face() == 1
                     ? Map.of("ground_sign_direction", Math.floorMod(Math.round(yaw / 22.5F) + 8, 16))
                     : Map.of("facing_direction", use.face()));
+        } else if (material.identifier().equals("minecraft:end_portal_frame")) {
+            state = withProperties(world, state, Map.of("minecraft:cardinal_direction", facing(yaw + 180),
+                    "end_portal_eye_bit", false));
         } else if (material.identifier().endsWith("fence_gate")) {
             state = withProperties(world, state, Map.of("minecraft:cardinal_direction", facing(yaw)));
         } else if (material.identifier().endsWith("trapdoor")) {

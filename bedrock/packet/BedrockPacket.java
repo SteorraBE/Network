@@ -1,6 +1,6 @@
 package com.jaiden.steorra.core.network.bedrock.packet;
 
-public sealed interface BedrockPacket permits PlayerNameTagPacket, MobEffectPacket, AddActorPacket, AddPlayerPacket, AnimatePacket, AvailableActorIdentifiersPacket, BiomeDefinitionListPacket,
+public sealed interface BedrockPacket permits ClientRequests, PlayerNameTagPacket, MobEffectPacket, AddActorPacket, AddPlayerPacket, AnimatePacket, AvailableActorIdentifiersPacket, BiomeDefinitionListPacket,
         BedrockCommands.Available, BedrockCommands.Request, UpdatePlayerGameTypePacket,
         BedrockScoreboard.Display, BedrockScoreboard.Scores, BedrockScoreboard.Remove,
         BedrockForms.Request, BedrockForms.Response, BedrockForms.SettingsRequest, BedrockForms.SettingsResponse,

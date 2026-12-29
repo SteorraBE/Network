@@ -4,6 +4,7 @@ import com.jaiden.steorra.api.item.EnchantmentRegistry.DamageKind;
 import com.jaiden.steorra.api.item.EnchantmentRegistry;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.api.world.World;
+import com.jaiden.steorra.api.world.WorldManager;
 import com.jaiden.steorra.core.Server;
 import com.jaiden.steorra.core.gameplay.SplashPotion;
 import com.jaiden.steorra.core.network.bedrock.BedrockPlayerMovement.Posture;
@@ -30,6 +31,24 @@ final class SessionHazards {
     private int contactCooldown;
     int heatCooldown;
     int burnTicks;
+    private volatile long peakWaitNanos;
+    private long windowStart;
+    private long previousPeak;
+    private long currentPeak;
+
+    long peakWaitMillis() { return peakWaitNanos / 1_000_000L; }
+
+    void recordWait(long queued, long now) {
+        long elapsed = now - windowStart;
+        if (windowStart == 0 || elapsed >= 5_000_000_000L) {
+            previousPeak = elapsed >= 10_000_000_000L ? 0 : currentPeak;
+            windowStart = now;
+            currentPeak = 0;
+        }
+        currentPeak = Math.max(currentPeak, now - queued);
+        peakWaitNanos = Math.max(previousPeak, currentPeak);
+    }
+
     private final AtomicBoolean hazardTickQueued = new AtomicBoolean();
 
     private int portalTicks;
@@ -44,8 +63,10 @@ final class SessionHazards {
 
     void scheduleHazardTick() {
         if (!hazardTickQueued.compareAndSet(false, true)) return;
+        long queued = System.nanoTime();
         session.transport.execute(() -> {
             try {
+                recordWait(queued, System.nanoTime());
                 session.projectiles.tickCooldowns();
                 session.travel.tick();
                 if (!session.transport.isClosed() && session.state() == BedrockSession.State.PLAY && session.player != null && session.player.initialized()
@@ -64,18 +85,22 @@ final class SessionHazards {
         }
         Server server = Server.getInstance();
         if (server == null || server.getWorldManager() == null || session.movement.awaitingTeleport) return;
+        checkPortal(server.getWorldManager());
+    }
+
+    void checkPortal(WorldManager worlds) {
         int x = (int) Math.floor(session.player.x()), z = (int) Math.floor(session.player.z());
         int y = (int) Math.floor(session.player.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.01);
         if (y < session.currentWorld.settings().minY() || y > session.currentWorld.settings().maxY()) return;
         var block = session.currentWorld.blockState(x, y, z).identifier();
-        World target = Portals.destination(server.getWorldManager(), session.currentWorld, block);
+        World target = Portals.destination(worlds, session.currentWorld, block);
         if (target == null) mustExitPortal = false;
         if (mustExitPortal) return;
         if (portalTarget != target) {
             portalTicks = 0;
             portalTarget = target;
         }
-        if (target == null || ++portalTicks < (session.player.gameMode() == 1 ? 1 : 40)) return;
+        if (target == null || ++portalTicks < (session.player.gameMode() == 1 || block.equals("minecraft:end_portal") ? 1 : 40)) return;
         portalTicks = 0;
         portalDelay = 80;
         if (!block.equals("minecraft:portal")) {

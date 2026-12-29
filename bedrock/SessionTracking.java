@@ -15,17 +15,29 @@ import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.MoveActorAbsolutePacket;
 import com.jaiden.steorra.core.network.bedrock.packet.RemoveActorPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.TextPacket;
+import com.jaiden.steorra.core.player.PlayerCollision;
 import com.jaiden.steorra.core.player.SteorraPlayer;
 
+import com.jaiden.steorra.core.network.bedrock.packet.BedrockPacket;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class SessionTracking {
+    private static final float DROP_SIZE = 0.25F;
+    private static final float PICKUP_REACH = 1.0F + (PlayerCollision.WIDTH + DROP_SIZE) / 2;
+    private static final float PICKUP_VERTICAL_MARGIN = 0.5F;
+
     private final BedrockSession session;
 
     final BedrockPlayerView playerView = new BedrockPlayerView();
-    private final AtomicBoolean playerViewRefreshQueued = new AtomicBoolean();
+    private final java.util.Set<BedrockSession> moving = new java.util.HashSet<>();
+    private boolean refreshAll;
+    private boolean playerViewRefreshQueued;
+    private static final long MIN_MOVE_INTERVAL = 40_000_000L;
+    private long lastBroadcast;
+    private boolean broadcastPending;
     final BedrockMobView mobView = new BedrockMobView();
     private final AtomicBoolean mobViewRefreshQueued = new AtomicBoolean();
     private final Map<Long, FishingHook> visibleHooks = new HashMap<>();
@@ -165,15 +177,18 @@ final class SessionTracking {
         final var source = session.storage;
         final var collector = session.player;
         if (source == null || collector == null) return;
-        synchronized (source) {
-            long now = System.currentTimeMillis();
-            for (var drop : source.drops()) {
-                if (session.storage != source || session.player != collector) break;
-                if (!source.available(drop, now)) continue;
-                float x = drop.x() - collector.x();
-                float y = drop.y() - (collector.y() - BedrockProtocol.PLAYER_POSITION_OFFSET);
-                float z = drop.z() - collector.z();
-                if (x * x + y * y + z * z > 1.0F) continue;
+        long now = System.currentTimeMillis();
+        for (var drop : source.drops()) {
+            if (session.storage != source || session.player != collector) break;
+            if (now < drop.pickupAt() || now >= drop.expiresAt()) continue;
+            float x = drop.x() - collector.x();
+            float y = drop.y() - (collector.y() - BedrockProtocol.PLAYER_POSITION_OFFSET);
+            float z = drop.z() - collector.z();
+            if (Math.abs(x) >= PICKUP_REACH || Math.abs(z) >= PICKUP_REACH
+                    || y + DROP_SIZE <= -PICKUP_VERTICAL_MARGIN
+                    || y >= session.movement.posture.height() + PICKUP_VERTICAL_MARGIN) continue;
+            synchronized (source) {
+                if (!source.available(drop, System.currentTimeMillis())) continue;
                 int mode = collector.gameMode();
                 var snapshot = collector.inventory();
                 var insertion = snapshot.contents().insert(drop.stack());
@@ -255,13 +270,59 @@ final class SessionTracking {
         visibleHooks.putAll(nextHooks);
     }
 
+    void broadcastMovement(BedrockPlayerTracker tracker, long now) {
+        if (broadcastPending) return;
+        long delay = MIN_MOVE_INTERVAL - (now - lastBroadcast);
+        if (lastBroadcast != 0 && delay > 0) {
+            broadcastPending = true;
+            if (session.transport.scheduleNanos(() -> {
+                broadcastPending = false;
+                if (session.transport.isClosed() || session.playerTracker != tracker) return;
+                lastBroadcast = System.nanoTime();
+                tracker.notifyMovement(session);
+            }, delay)) return;
+            broadcastPending = false;
+        }
+        lastBroadcast = now;
+        tracker.notifyMovement(session);
+    }
+
     void schedulePlayerViewRefresh() {
-        if (!playerViewRefreshQueued.compareAndSet(false, true)) return;
+        scheduleMovement(null);
+    }
+
+    void scheduleMovement(BedrockSession mover) {
+        synchronized (moving) {
+            if (mover == null) refreshAll = true;
+            else if (!refreshAll) moving.add(mover);
+            if (playerViewRefreshQueued) return;
+            playerViewRefreshQueued = true;
+        }
         session.transport.execute(() -> {
-            playerViewRefreshQueued.set(false);
+            BedrockSession[] changed;
+            synchronized (moving) {
+                changed = refreshAll ? null : moving.toArray(BedrockSession[]::new);
+                moving.clear();
+                refreshAll = false;
+                playerViewRefreshQueued = false;
+            }
             if (session.player == null || session.currentWorld == null || !session.player.initialized() || session.playerTracker == null) return;
             Server server = Server.getInstance();
             long tick = server == null ? 0 : server.getTickCount();
+            if (changed != null) {
+                var moves = new ArrayList<BedrockPacket>(Math.min(16, changed.length));
+                for (var peer : changed) {
+                    var snapshot = session.playerTracker.snapshotOf(peer);
+                    if (snapshot != null && snapshot.world() == session.currentWorld)
+                        playerView.move(snapshot, tick, moves::add);
+                    if (moves.size() == 16) {
+                        session.sendBatch(BedrockBatch.encodeMoves(moves));
+                        moves.clear();
+                    }
+                }
+                if (!moves.isEmpty()) session.sendBatch(BedrockBatch.encodeMoves(moves));
+                return;
+            }
             playerView.refresh(session.playerTracker.snapshot(), session.player.entityRuntimeId(), session.currentWorld, session.chunks.chunkView,
                     session.player.uniqueId(), session.playerTracker.nameTags(),
                     tick, packet -> {

@@ -32,20 +32,26 @@ Java 21 networking sources for the Steorra Bedrock server. This repository conta
 
 ## Building
 
-Steorra compiles this package together with its server API, gameplay code and Bedrock resources. The server pins a revision of this repository as a Git submodule at `steorra/src/main/java/com/jaiden/steorra/core/network`.
+Steorra compiles these sources directly alongside its server API and gameplay code. Keep the `Network` and `SteorraBE` checkouts in the same parent directory.
 
-From a Steorra checkout with JDK 21 installed, run
+With JDK 21 installed, run these commands from the Network checkout.
 
 ```sh
-git submodule update --init --recursive
+cd ../SteorraBE
 sh mvnw package
 ```
 
-On Windows, use `mvnw.cmd package` for the Maven step.
+On Windows, use `mvnw.cmd package` for the Maven step. The server build runs the Network tests in `tests/` and excludes them from the server JAR.
+
+## Automated tests
+
+The [Network tests workflow](https://github.com/SteorraBE/Network/actions/workflows/test.yml) runs on every branch push and on pull requests targeting `main`. Linux and Windows runners use Java 21 to run the server test suite against the proposed Network changes. Each successful run reports how many Network tests ran. Maven test reports are available as artifacts even when tests fail.
+
+Automatic runs use SteorraBE's `main` branch. To test paired changes, choose **Actions → Network tests → Run workflow** and enter the SteorraBE branch, tag or commit.
 
 ## Contributing
 
-Create a branch inside the Network submodule before editing. Build from the Steorra root. Publish the Network change first, then update the submodule revision in Steorra so other developers can reproduce the build.
+Edit and commit network sources here. Local SteorraBE builds include uncommitted Network edits. Merge changes into Network's `main` branch before publishing dependent SteorraBE changes. Each server release records the Network commit used for the build.
 
 ## License
 

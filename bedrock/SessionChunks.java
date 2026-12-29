@@ -190,6 +190,8 @@ final class SessionChunks {
         long started = System.nanoTime();
         Map<ChunkPos, List<BlockPosition>> entities = null;
         int sent = 0;
+        int bytesLeft = paced ? session.transport.chunkStreamByteBudget() : Integer.MAX_VALUE;
+        if (bytesLeft <= 0) return 0;
         while (sent < maxColumns && !session.transport.isClosed() && session.transport.canSendChunks()) {
             ChunkPos position = chunkView.next();
             if (!isInChunkRadius(position, radius)) break;
@@ -197,6 +199,8 @@ final class SessionChunks {
             var ready = preparingChunks.get(position);
             if (ready == null || !ready.isDone()) break;
             PreparedChunk prepared = ready.join();
+            if (paced && sent > 0 && prepared.batchLength() > bytesLeft) break;
+            bytesLeft -= prepared.batchLength();
             preparingChunks.remove(position);
             if (entities == null) {
                 entities = session.storage == null ? Map.of() : session.storage.blockEntities().stream().collect(
@@ -248,7 +252,7 @@ final class SessionChunks {
 
         BlockPosition position = change.position();
         int currentState = session.currentWorld.blockStateId(position.x(), position.y(), position.z());
-        sendAuthoritativeBlock(position, currentState);
+        sendAuthoritativeBlock(position, currentState, isFire(change.oldState().identifier()));
         if (currentState == change.newStateId()) {
             String id = change.newState().identifier();
             if (id.equals(BlockAttachments.CHEST) || id.equals(BlockAttachments.ENDER_CHEST)) session.inventory.sendChestData(position);
@@ -260,7 +264,8 @@ final class SessionChunks {
             }
             session.inventory.closeInvalidContainer();
         }
-        if (currentState == change.newStateId() && change.newState().identifier().equals("minecraft:air")) {
+        if (currentState == change.newStateId() && change.newState().identifier().equals("minecraft:air")
+                && !isFire(change.oldState().identifier())) {
             int oldRuntimeId = session.blockRuntimeIds.runtimeId(change.oldState());
             session.sendPacket(new LevelEventPacket(LevelEventPacket.PARTICLE_DESTROY_BLOCK,
                     position.x(), position.y(), position.z(), oldRuntimeId), true);
@@ -292,10 +297,21 @@ final class SessionChunks {
     }
 
     void sendAuthoritativeBlock(BlockPosition position, int stateId) {
-        int runtimeId = session.blockRuntimeIds.runtimeId(session.currentWorld.blockStates().state(stateId));
+        sendAuthoritativeBlock(position, stateId, false);
+    }
+
+    private static boolean isFire(String id) {
+        return id.equals("minecraft:fire") || id.equals("minecraft:soul_fire");
+    }
+
+    private void sendAuthoritativeBlock(BlockPosition position, int stateId, boolean wasFire) {
+        var state = session.currentWorld.blockStates().state(stateId);
+        int runtimeId = session.blockRuntimeIds.runtimeId(state);
+        int flags = UpdateBlockPacket.FLAG_NETWORK;
+        if (wasFire || isFire(state.identifier())) flags |= UpdateBlockPacket.FLAG_NEIGHBORS | UpdateBlockPacket.FLAG_PRIORITY;
         session.sendPacket(new UpdateBlockPacket(
                 new BedrockBinary.BlockPosition(position.x(), position.y(), position.z()),
-                runtimeId, UpdateBlockPacket.FLAG_NETWORK,
+                runtimeId, flags,
                 UpdateBlockPacket.DATA_LAYER_NORMAL
         ), true);
     }

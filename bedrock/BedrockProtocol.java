@@ -23,6 +23,7 @@ public final class BedrockProtocol {
     public static final int MOVE_PLAYER_PACKET = 0x13;
     public static final int UPDATE_BLOCK_PACKET = 0x15;
     public static final int LEVEL_EVENT_PACKET = 0x19;
+    public static final int ACTOR_EVENT_PACKET = 0x1B;
     public static final int UPDATE_ATTRIBUTES_PACKET = 0x1D;
     public static final int SERVERBOUND_CURSOR_ITEM_DRAG_PACKET = 0x166;
     public static final int INVENTORY_TRANSACTION_PACKET = 0x1E;
@@ -82,6 +83,8 @@ public final class BedrockProtocol {
     public static final int PLAYER_START_ITEM_COOLDOWN_PACKET = 0xB0;
     public static final int SET_PLAYER_FURNACE_OPTIONS_PACKET = 0x15F;
     public static final int PLAYER_TOGGLE_ARMOR_VISIBILITY_REQUEST_PACKET = 0x16C;
+    public static final int SET_DEFAULT_GAME_TYPE_PACKET = 0x69;
+    public static final int SETTINGS_COMMAND_PACKET = 0x8C;
     public static final int SERVERBOUND_LOADING_SCREEN_PACKET = 0x138;
     public static final int CLIENT_MOVEMENT_PREDICTION_SYNC_PACKET = 0x142;
     public static final int JIGSAW_STRUCTURE_DATA_PACKET = 0x139;

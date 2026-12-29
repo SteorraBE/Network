@@ -27,6 +27,31 @@ public final class BedrockBatch {
             payload.release();
         }
         if (!compressed) return batchBytes;
+        return compress(batchBytes);
+    }
+
+    static byte[] encodeMoves(java.util.List<BedrockPacket> moves) {
+        if (moves.size() == 1) return encode(moves.getFirst(), true);
+        ByteBuf batch = Unpooled.buffer(moves.size() * 48);
+        try {
+            for (var move : moves) {
+                ByteBuf payload = BedrockPacketCodec.encode(move);
+                try {
+                    int id = move.packetId();
+                    BedrockBinary.writeUnsignedVarInt(batch, varIntSize(id) + payload.readableBytes());
+                    BedrockBinary.writeUnsignedVarInt(batch, id);
+                    batch.writeBytes(payload);
+                } finally {
+                    payload.release();
+                }
+            }
+            return compress(io.netty.buffer.ByteBufUtil.getBytes(batch));
+        } finally {
+            batch.release();
+        }
+    }
+
+    private static byte[] compress(byte[] batchBytes) {
         boolean deflate = batchBytes.length >= BedrockProtocol.COMPRESSION_THRESHOLD;
         byte[] body = deflate ? BedrockCompression.compressZlib(batchBytes) : batchBytes;
         if (deflate && body.length >= batchBytes.length) {

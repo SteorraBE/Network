@@ -35,6 +35,7 @@ import com.jaiden.steorra.core.network.bedrock.auth.BedrockIdentity;
 import com.jaiden.steorra.core.network.bedrock.crypto.BedrockCrypto;
 import com.jaiden.steorra.core.network.bedrock.crypto.BedrockEncryption;
 import com.jaiden.steorra.core.network.bedrock.packet.ActorEventPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.ClientRequests;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerSkinPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.LevelSoundEventPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.StackPackets;
@@ -105,6 +106,7 @@ import javax.crypto.SecretKey;
 public final class BedrockSession implements BlockChangeListener, BlockBreakProgressListener {
     final SessionBuilding building = new SessionBuilding(this);
     final SessionChunks chunks = new SessionChunks(this);
+    final GameplayMetrics gameplayMetrics = new GameplayMetrics();
     final SessionCombat combat = new SessionCombat(this);
     final SessionForms forms = new SessionForms(this);
     final SessionHazards hazards = new SessionHazards(this);
@@ -113,6 +115,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     final SessionProjectiles projectiles = new SessionProjectiles(this);
     final SessionSurvival survival = new SessionSurvival(this);
     final SessionStacks stacks = new SessionStacks(this);
+    final SessionRequests requests = new SessionRequests(this);
     final SessionClient client = new SessionClient(this);
     final SessionTracking tracking = new SessionTracking(this);
 
@@ -369,7 +372,9 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             stacks.handle(java.util.List.of(new StackPackets.Request(unsupported.id, java.util.List.of())));
             return;
         }
-        if (decoded instanceof RequestNetworkSettingsPacket request) {
+        if (decoded instanceof ClientRequests request) {
+            requests.handle(request);
+        } else if (decoded instanceof RequestNetworkSettingsPacket request) {
             handleRequestNetworkSettings(request);
         } else if (decoded instanceof LoginPacket login) {
             handleLogin(login);
@@ -418,6 +423,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             if (selection.select()) inventory.handleHotbarSelection(selection.slot(), selection.container());
         } else if (decoded instanceof BedrockInventory.CursorDrag drag) {
             if (!drag.started()) inventory.flushInventoryCorrection();
+        } else if (decoded instanceof ActorEventPacket event) {
+            client.actorEvent(event);
         } else if (decoded instanceof BedrockInventory.Attack attack) {
             combat.handleMeleeAttack(attack);
         } else if (decoded instanceof BedrockInventory.ActorUse use) {
@@ -649,6 +656,32 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             throw new IllegalArgumentException("Invalid item resource pack chunk request");
         sendPacket(new ResourcePackChunkDataPacket(request.packId(), request.chunk(),
                 (long) request.chunk() * NativeItemPack.CHUNK_SIZE, pack.chunk(request.chunk())), true);
+    }
+
+    public String gameplaySummary() {
+        return gameplayMetrics.summary(System.nanoTime());
+    }
+
+    public String connectionMetrics() {
+        String network = transport.connectionMetrics();
+        return (network.isEmpty() ? "" : network + " | ") + "Loop wait peak " + hazards.peakWaitMillis() + " ms";
+    }
+
+    public String clientLatencySummary() {
+        return client.latencyMonitor.summary(System.nanoTime()) + requests.performance();
+    }
+
+    public void checkConnection() {
+        if (disconnecting || transport.isClosed()) return;
+        long now = System.nanoTime();
+        if (state == State.PLAY) {
+            if (buildingReady()) {
+                var probe = client.latencyMonitor.probe(now);
+                if (probe != null) sendPacket(probe, true);
+            }
+            return;
+        }
+        checkLogin();
     }
 
     public void checkLogin() {
@@ -905,7 +938,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         tracking.relayVitalEvent(world, event);
     }
 
-    private void handleText(TextPacket packet) {
+    void handleText(TextPacket packet) {
         if (packet.type() != TextPacket.Type.CHAT || state != State.PLAY || player == null
                 || !player.initialized() || playerTracker == null) return;
         String message = packet.message().strip();
@@ -929,11 +962,11 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         for (var command : commands.getCommands(commandSender)) {
             boolean takesArguments = !command.getUsage().equals("/" + command.getName());
             entries.add(new BedrockCommands.Entry(command.getName().toLowerCase(Locale.ROOT),
-                    command.getDescription(), takesArguments));
+                    command.getDescription(), takesArguments, command.getOverloads()));
             for (String alias : command.getAliases()) {
                 if (alias.matches("[a-zA-Z0-9_-]+")) {
                     entries.add(new BedrockCommands.Entry(alias.toLowerCase(Locale.ROOT),
-                            command.getDescription(), takesArguments));
+                            command.getDescription(), takesArguments, command.getOverloads()));
                 }
             }
         }
@@ -957,7 +990,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         sendPacket(new BedrockInventory.Abilities(player.entityUniqueId(), player.gameMode(), isOperator(), client.flying()), true);
     }
 
-    private void sendCurrentGameMode() {
+    void sendCurrentGameMode() {
         sendPacket(new UpdatePlayerGameTypePacket(player.gameMode(), player.entityUniqueId(), player.inputTick()), true);
         sendAbilities();
     }
@@ -985,6 +1018,41 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             inventory.sendBuildingInventory(false);
             publishPlayerState();
             result.accept(true);
+        });
+    }
+
+    public void teleportByCommand(SteorraPlayer actor, PlayerLocation target, boolean checkBlocks, Consumer<Boolean> result) {
+        float feet = target.y() - BedrockProtocol.PLAYER_POSITION_OFFSET;
+        if (!PlayerCollision.insideHorizontalBounds(target.x(), target.z())
+                || !target.world().rules().containsPlayer(target.x(), target.z())
+                || feet < target.world().settings().minY() || feet >= target.world().settings().maxY() + 1) {
+            result.accept(false);
+            return;
+        }
+        travel.teleport(actor, target, checkBlocks, result);
+    }
+
+    void finishCommandTeleport() {
+        advanceLocationEpoch();
+        if (playerTracker != null) playerTracker.clearHook(this);
+        survival.resetNutritionTimer();
+        combat.fallTracker.reset();
+        movement.posture = Posture.STANDING;
+        hazards.resetAirAndContact();
+        movement.resetInput();
+        combat.resetAttackState();
+        movement.sendTeleport(player.inputTick());
+        refreshTeleportView();
+    }
+
+    public void clearByCommand(SteorraPlayer actor, int material, int data, int limit, Consumer<Integer> result) {
+        if (material < -1 || data < -1 || limit < -1) throw new IllegalArgumentException("Invalid clear filter");
+        transport.execute(() -> {
+            if (!canTravel(actor) || !buildingReady()) {
+                result.accept(-1);
+                return;
+            }
+            result.accept(new InventoryClear(this, material, data, limit).apply(actor));
         });
     }
 
@@ -1085,18 +1153,30 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         });
     }
 
-    private void handleCommand(String text) {
+    private void handleCommand(String text) { handleCommand(text, false); }
+
+    void handleCommand(String text, boolean silent) {
         var server = Server.getInstance();
         if (server == null || state != State.PLAY || player == null || !player.initialized()
                 || text.isBlank() || text.length() > 1000 || text.codePoints().anyMatch(Character::isISOControl)) return;
         server.getScheduler().runSyncTask(new SyncTask() {
             @Override public void run() {
                 if (transport.isClosed()) return;
-                var command = new PlayerCommandEvent(player, text);
-                if (eventBus != null) eventBus.call(command);
-                if (!command.isCancelled()) server.getCommandManager().executeCommand(commandSender, command.command());
+                executePlayerCommand(server.getCommandManager(), text, silent);
             }
         });
+    }
+
+    void executePlayerCommand(CommandManager manager, String text, boolean silent) {
+        var command = new PlayerCommandEvent(player, text);
+        if (eventBus != null) eventBus.call(command);
+        if (command.isCancelled()) return;
+        CommandSender sender = !silent ? commandSender : new CommandSender() {
+            @Override public void sendMessage(String message) { }
+            @Override public boolean hasPermission(String node) { return commandSender.hasPermission(node); }
+            @Override public java.util.UUID playerId() { return commandSender.playerId(); }
+        };
+        manager.executeCommand(sender, command.command());
     }
 
     void setSidebar(Sidebar next) {
@@ -1215,10 +1295,6 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             }
             result.accept(remainder);
         });
-    }
-
-    void finishWorldChange() {
-        travel.acknowledge();
     }
 
     void arrive(World target) {
@@ -1391,6 +1467,10 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (respawning && eventBus != null)
             eventBus.call(new PlayerRespawnEvent(player, new PlayerLocation(currentWorld,
                     player.x(), player.y(), player.z(), player.yaw(), player.pitch())));
+        refreshTeleportView();
+    }
+
+    private void refreshTeleportView() {
         movement.updatePlayerActorData(false, BedrockPlayerMovement.breathing(player, movement.posture));
         chunks.updateChunkView(SessionChunks.SPAWN_CHUNK_RADIUS);
     }

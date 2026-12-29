@@ -8,6 +8,9 @@ import com.jaiden.steorra.api.event.PlayerTeleportEvent;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.core.network.bedrock.packet.ChangeDimensionPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayStatusPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionType;
 import com.jaiden.steorra.core.player.SteorraPlayer;
 import com.jaiden.steorra.core.world.PortalLink;
 
@@ -19,25 +22,30 @@ final class SessionTravel {
     private final BedrockSession session;
     private volatile Trip active;
     private boolean closed;
-    private boolean returning;
+    private int loadingScreenId;
 
     private static final class Trip {
         final SteorraPlayer actor;
         final World target;
         final BlockPosition spawn;
         final BlockPosition origin;
+        final PlayerLocation exact;
+        final boolean checkBlocks;
         final Consumer<Boolean> result;
         final long started = System.nanoTime();
         long epoch;
         World source;
         BlockPosition landing;
 
-        Trip(SteorraPlayer actor, World target, BlockPosition origin, Consumer<Boolean> result) {
+        Trip(SteorraPlayer actor, World target, BlockPosition origin, PlayerLocation exact, boolean checkBlocks, Consumer<Boolean> result) {
             this.actor = actor;
             this.target = target;
             this.origin = origin;
             this.result = result;
-            spawn = target.spawn();
+            this.exact = exact;
+            this.checkBlocks = checkBlocks;
+            spawn = exact == null ? target.spawn() : new BlockPosition((int) Math.floor(exact.x()),
+                    (int) Math.floor(exact.y() - BedrockProtocol.PLAYER_POSITION_OFFSET), (int) Math.floor(exact.z()));
         }
     }
 
@@ -47,9 +55,9 @@ final class SessionTravel {
 
     boolean busy() { return active != null; }
 
-    private synchronized Trip reserve(SteorraPlayer actor, World target, BlockPosition origin, Consumer<Boolean> result) {
+    private synchronized Trip reserve(SteorraPlayer actor, World target, BlockPosition origin, PlayerLocation exact, boolean checkBlocks, Consumer<Boolean> result) {
         if (closed || active != null || target == null || session.transport.isClosed()) return null;
-        var trip = new Trip(actor, target, origin, result);
+        var trip = new Trip(actor, target, origin, exact, checkBlocks, result);
         try {
             retain(target, trip.spawn);
         } catch (IllegalStateException failure) {
@@ -69,7 +77,15 @@ final class SessionTravel {
 
     void request(SteorraPlayer actor, World target, BlockPosition origin, PortalLink.ReturnTrip previous,
                  Consumer<Boolean> result) {
-        var trip = reserve(actor, target, origin, result);
+        start(reserve(actor, target, origin, null, false, result), target, previous, result);
+    }
+
+    void teleport(SteorraPlayer actor, PlayerLocation destination, boolean checkBlocks, Consumer<Boolean> result) {
+        var target = destination.world();
+        start(reserve(actor, target, null, destination, checkBlocks, result), target, null, result);
+    }
+
+    private void start(Trip trip, World target, PortalLink.ReturnTrip previous, Consumer<Boolean> result) {
         if (trip == null) {
             if (target != null) com.jaiden.steorra.core.TimingsProfiler.transferFailed(target.name());
             result.accept(false);
@@ -93,13 +109,12 @@ final class SessionTravel {
         trip.source = session.currentWorld;
         trip.epoch = session.locationEpoch();
         int dimension = trip.target.settings().dimensionId();
-        if (!valid(trip) || trip.source == trip.target || dimension < 0 || dimension > 2
-                || returning && dimension != trip.source.settings().dimensionId()) {
+        if (!valid(trip) || (trip.source == trip.target && trip.exact == null) || dimension < 0 || dimension > 2) {
             complete(trip, false);
             return;
         }
         try {
-            if (session.events() != null) {
+            if (trip.source != trip.target && session.events() != null) {
                 var event = new PlayerWorldChangeEvent(trip.actor, trip.source, trip.target, trip.origin != null);
                 session.events().call(event);
                 if (event.isCancelled() || !valid(trip)) {
@@ -135,7 +150,7 @@ final class SessionTravel {
                 }
             }
             if (link == null) {
-                var feet = findLanding(target, center);
+                var feet = trip.exact == null ? findLanding(target, center) : center;
                 if (feet != null) prepared = new PortalLink(feet, java.util.List.of());
             } else prepared = link;
         } catch (RuntimeException failure) {
@@ -188,58 +203,62 @@ final class SessionTravel {
         if (active != trip) return;
         try {
             if (link == null || !valid(trip) || !atPortal(trip) || !placeFrame(trip, link)
-                    || !valid(trip) || !trip.target.safeLanding(link.feet())) {
+                    || !valid(trip) || (trip.exact == null && !trip.target.safeLanding(link.feet()))) {
                 complete(trip, false);
                 return;
             }
             retain(trip.target, link.feet());
             trip.landing = link.feet();
             session.prepareDeparture();
-            if (trip.target.settings().dimensionId() == trip.source.settings().dimensionId()) {
-                commit(trip);
-                return;
-            }
-            session.pendingWorldChange = trip.target;
-            var feet = trip.landing;
-            session.sendPacket(new ChangeDimensionPacket(trip.target.settings().dimensionId(), feet.x() + 0.5F,
-                    feet.y() + BedrockProtocol.PLAYER_POSITION_OFFSET, feet.z() + 0.5F, false), true);
+            if (trip.target.settings().dimensionId() != trip.source.settings().dimensionId())
+                session.pendingWorldChange = trip.target;
+            commit(trip);
         } catch (RuntimeException failure) {
             fail(trip, failure);
         }
     }
 
-    void acknowledge() {
-        if (returning) {
-            returning = false;
-            if (session.player != null && !session.transport.isClosed()) refreshSource();
-            return;
-        }
-        var trip = active;
-        if (trip != null && session.pendingWorldChange != null) commit(trip);
+    private void sendDimensionChange(Trip trip) {
+        var actor = trip.actor;
+        session.sendPacket(new ChangeDimensionPacket(trip.target.settings().dimensionId(),
+                actor.x(), actor.y(), actor.z(), false, ++loadingScreenId), true);
+        session.sendPacket(new PlayStatusPacket(PlayStatusPacket.PLAYER_SPAWN), true);
+        var zero = new BedrockBinary.BlockPosition(0, 0, 0);
+        session.sendPacket(new PlayerActionPacket(actor.entityRuntimeId(),
+                PlayerActionType.CHANGE_DIMENSION_ACK.wireValue(), zero, zero, 0), true);
+    }
+
+    private static PlayerLocation destination(Trip trip) {
+        if (trip.exact != null) return trip.exact;
+        var feet = trip.landing;
+        return new PlayerLocation(trip.target, feet.x() + 0.5F, feet.y() + BedrockProtocol.PLAYER_POSITION_OFFSET,
+                feet.z() + 0.5F, trip.actor.yaw(), trip.actor.pitch());
     }
 
     private boolean allowLanding(Trip trip) {
         var bus = session.events();
         if (bus == null) return true;
         var player = trip.actor;
-        var feet = trip.landing;
         var from = new PlayerLocation(trip.source, player.x(), player.y(), player.z(), player.yaw(), player.pitch());
-        var to = new PlayerLocation(trip.target, feet.x() + 0.5F, feet.y() + BedrockProtocol.PLAYER_POSITION_OFFSET,
-                feet.z() + 0.5F, player.yaw(), player.pitch());
-        var event = new PlayerTeleportEvent(player, from, to);
+        var event = new PlayerTeleportEvent(player, from, destination(trip));
         bus.call(event);
         return !event.isCancelled() && valid(trip);
     }
 
     private void commit(Trip trip) {
         try {
-            if (!valid(trip) || !allowLanding(trip) || !trip.actor.tryMoveToWorld(trip.target, trip.landing, session.movement.lastPlayerInputTick)) {
-                cancel(trip);
+            if (!valid(trip) || !allowLanding(trip)
+                    || !(trip.exact == null
+                        ? trip.actor.tryMoveToWorld(trip.target, trip.landing, session.movement.lastPlayerInputTick)
+                        : trip.actor.tryTeleport(trip.exact, trip.checkBlocks))) {
+                complete(trip, false);
                 return;
             }
-            session.pendingWorldChange = null;
             try {
-                session.arrive(trip.target);
+                if (session.pendingWorldChange != null) sendDimensionChange(trip);
+                session.pendingWorldChange = null;
+                if (trip.source == trip.target) session.finishCommandTeleport();
+                else session.arrive(trip.target);
             } catch (RuntimeException failure) {
                 System.err.println("[Travel] Committed move, client needs resync: " + failure);
                 complete(trip, true);
@@ -255,38 +274,12 @@ final class SessionTravel {
 
     void tick() {
         var trip = active;
-        if (trip != null && (System.nanoTime() - trip.started >= TIMEOUT || trip.source != null && !valid(trip))) cancel(trip);
-    }
-
-    private void refreshSource() {
-        session.tracking.removeWorldActors();
-        session.tracking.clearEntities();
-        session.chunks.preparingChunks.clear();
-        for (var point : session.chunks.chunkView.positions()) session.currentWorld.releaseChunk(point.x(), point.z());
-        session.chunks.chunkView.clear();
-        session.survival.syncEffects();
-        session.movement.sendTeleport(session.movement.lastPlayerInputTick);
-        session.chunks.updateChunkView(SessionChunks.SPAWN_CHUNK_RADIUS);
-    }
-
-    private void cancel(Trip trip) {
-        if (active != trip) return;
-        try {
-            if (session.pendingWorldChange != null && !session.transport.isClosed() && session.player == trip.actor) {
-                session.pendingWorldChange = null;
-                returning = true;
-                session.sendPacket(new ChangeDimensionPacket(trip.source.settings().dimensionId(),
-                        trip.actor.x(), trip.actor.y(), trip.actor.z(), false), true);
-                refreshSource();
-            }
-        } finally {
-            complete(trip, false);
-        }
+        if (trip != null && (System.nanoTime() - trip.started >= TIMEOUT || trip.source != null && !valid(trip))) complete(trip, false);
     }
 
     private void fail(Trip trip, RuntimeException failure) {
         System.err.println("[Travel] " + trip.target.name() + ": " + failure);
-        cancel(trip);
+        complete(trip, false);
     }
 
     void close() {

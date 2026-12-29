@@ -15,6 +15,7 @@ import com.jaiden.steorra.core.network.bedrock.packet.AnimatePacket;
 import com.jaiden.steorra.core.network.bedrock.packet.BedrockInventory;
 import com.jaiden.steorra.core.network.bedrock.packet.CorrectPlayerMovePredictionPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.MovePlayerPacket;
+import com.jaiden.steorra.core.network.bedrock.packet.SetActorMotionPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActionType;
 import com.jaiden.steorra.core.network.bedrock.packet.PlayerActorDataPacket;
@@ -41,9 +42,29 @@ final class SessionMovement {
     boolean awaitingTeleport;
     private long lastTeleportNanos;
     private long lastSwingNanos;
+    private float strafeX, strafeZ;
+    private long lastStepNanos;
 
     SessionMovement(BedrockSession session) {
         this.session = session;
+    }
+
+    void sendKnockback(float x, float lift, float z) {
+        double push = Math.hypot(x, z);
+        if (push > 0 && lastStepNanos != 0 && System.nanoTime() - lastStepNanos < TimeUnit.MILLISECONDS.toNanos(150)) {
+            double side = Math.clamp((strafeZ * x - strafeX * z) / push * 0.25, -push * 0.2, push * 0.2);
+            double forward = Math.sqrt(push * push - side * side);
+            sendMotion((float) ((x * forward - z * side) / push), lift, (float) ((z * forward + x * side) / push));
+        } else {
+            sendMotion(x, lift, z);
+        }
+    }
+
+    void sendMotion(float x, float y, float z) {
+        lastStepNanos = 0;
+        var motion = new SetActorMotionPacket(session.player.entityRuntimeId(), x, y, z, session.player.inputTick());
+        session.sendPacket(motion, true);
+        if (session.playerTracker != null) session.playerTracker.relayVisible(session, motion);
     }
 
     void handleAnimate(AnimatePacket packet) {
@@ -70,10 +91,7 @@ final class SessionMovement {
 
         PlayerActionType actionType = PlayerActionType.fromWireValue(packet.action());
         if (actionType == PlayerActionType.LEGACY_SET_ENCHANTMENT_SEED) return;
-        if (actionType == PlayerActionType.CHANGE_DIMENSION_ACK) {
-            session.finishWorldChange();
-            return;
-        }
+        if (actionType == PlayerActionType.CHANGE_DIMENSION_ACK) return;
         if (session.pendingWorldChange != null) return;
         if (!session.player.alive()) {
             if (actionType == PlayerActionType.RESPAWN && session.currentWorld != null) session.moveToWorldSpawn(lastPlayerInputTick, true);
@@ -136,6 +154,7 @@ final class SessionMovement {
 
         if (!session.player.alive()) return;
         if (awaitingTeleport && !acknowledgesTeleport(packet)) return;
+        session.client.latencyMonitor.input(System.nanoTime());
         if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_STOP_FLYING)) session.client.flight(false);
         else if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_START_FLYING)) session.client.flight(true);
         if (!BedrockPlayerMovement.withinPlausibleRange(session.player, packet, ticks)) {
@@ -211,6 +230,9 @@ final class SessionMovement {
         float previousY = session.player.y();
         float dx = packet.positionX() - session.player.x();
         float dz = packet.positionZ() - session.player.z();
+        strafeX = dx / ticks;
+        strafeZ = dz / ticks;
+        lastStepNanos = System.nanoTime();
         boolean jumped = session.player.onGround() && packet.positionY() > previousY + 0.025F
                 && packet.hasInputFlag(PlayerAuthInputPacket.FLAG_START_JUMPING);
         if (session.events() != null && (session.player.x() != packet.positionX() || session.player.y() != packet.positionY()
@@ -225,6 +247,8 @@ final class SessionMovement {
                 return;
             }
         }
+        movementBudget.consume(packet.positionX() - session.player.x(), packet.positionY() - session.player.y(),
+                packet.positionZ() - session.player.z());
         lastPlayerAuthInput = packet;
         boolean onGround = BedrockPlayerMovement.grounded(session.player, packet, nextPosture);
         boolean stepped = onGround && (!session.player.onGround()
@@ -251,8 +275,8 @@ final class SessionMovement {
                 && !packet.hasInputFlag(PlayerAuthInputPacket.FLAG_IN_CLIENT_PREDICTED_IN_VEHICLE)
                 && !packet.hasInputFlag(PlayerAuthInputPacket.FLAG_HANDLED_TELEPORT) ? System.nanoTime() : 0;
         boolean sprintInput = packet.hasInputFlag(PlayerAuthInputPacket.FLAG_SPRINTING);
-        if (!sprintInput) session.combat.sprintReset = false;
-        boolean sprinting = sprintInput && !session.combat.sprintReset && posture != Posture.CROUCHING
+        if (!sprintInput) session.combat.sprintBonusSpent = false;
+        boolean sprinting = sprintInput && posture != Posture.CROUCHING
                 && (!session.player.takesSurvivalDamage() || session.player.hunger().food() > 6);
         float travelCost = posture == Posture.SWIMMING ? 0.01F : sprinting ? 0.1F : 0;
         float distance = travelCost == 0 ? 0 : (float) Math.hypot(dx, dz);
@@ -307,6 +331,7 @@ final class SessionMovement {
         long now = System.nanoTime();
         if (lastCorrectionNanos != 0 && now - lastCorrectionNanos < CORRECTION_INTERVAL) return;
         lastCorrectionNanos = now;
+        session.gameplayMetrics.record(GameplayMetrics.Event.CORRECTION);
         session.sendPacket(new CorrectPlayerMovePredictionPacket(session.player.x(), session.player.y(), session.player.z(),
                 input.pitch(), input.yaw(), session.player.onGround(), input.inputTick()), true);
     }
@@ -347,6 +372,9 @@ final class SessionMovement {
     void resetInput() {
         lastActorData = null;
         lastPlayerAuthInput = null;
+        movementBudget.reset();
+        session.client.latencyMonitor.reset();
+        lastStepNanos = 0;
         lastCorrectionNanos = 0;
     }
 

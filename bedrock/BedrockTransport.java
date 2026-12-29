@@ -8,6 +8,12 @@ public interface BedrockTransport {
 
     void execute(Runnable task);
 
+    default boolean scheduleNanos(Runnable task, long delay) { return false; }
+
+    default void executeCombat(Runnable task) { execute(task); }
+
+    default String connectionMetrics() { return ""; }
+
     boolean isClosed();
 
     void close(String reason);
@@ -15,6 +21,8 @@ public interface BedrockTransport {
     void sendBatch(byte[] batch);
 
     default boolean canSendChunks() { return true; }
+
+    default int chunkStreamByteBudget() { return Integer.MAX_VALUE; }
 
     default boolean bindsLoginIdentity() { return false; }
 
