@@ -371,7 +371,8 @@ final class SessionBuilding {
     }
 
     void insertEye(BedrockInventory.ItemUse use, BlockPosition clicked, WorldManager worlds) {
-        var player = session.player;
+        var transaction = new SessionTransaction(session);
+        var player = transaction.player;
         var world = session.currentWorld;
         if (!session.canBuild() || use.hand() != BedrockInventory.ItemUse.MAIN_HAND
                 || use.slot() != player.selectedSlot() || !BedrockBuilding.inReach(player, clicked)
@@ -384,17 +385,9 @@ final class SessionBuilding {
         if (!allowInteract(clicked, edits.getFirst().previousState())
                 || !allowPlace(edits, PlayerBlockPlaceEvent.Cause.ITEM)) {
             session.sendPacket(TextPacket.raw("Portal activation is not allowed here."), true);
-        } else {
-            boolean activated;
-            synchronized (player) {
-                activated = player.inventory() == before && player.gameMode() == mode && player.world() == world
-                        && player.alive() && !player.closed() && Portals.activate(worlds, world, clicked, edits);
-                if (activated) player.useHeldItem(use.slot(), use.item().itemId());
-            }
-            if (activated) {
-                completePlacement(edits);
-                session.publishPlayerState();
-            }
+        } else if (transaction.activatePortal(before, mode, world, worlds, clicked, edits, use)) {
+            completePlacement(edits);
+            session.publishPlayerState();
         }
         session.chunks.sendAuthoritativeBlock(clicked);
         session.inventory.sendBuildingInventory(false);

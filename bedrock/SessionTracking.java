@@ -1,7 +1,5 @@
 package com.jaiden.steorra.core.network.bedrock;
 
-import com.jaiden.steorra.api.event.InventoryPickupEvent;
-import com.jaiden.steorra.api.event.PlayerItemPickupEvent;
 import com.jaiden.steorra.api.world.BlockPosition;
 import com.jaiden.steorra.api.world.World;
 import com.jaiden.steorra.core.Server;
@@ -174,8 +172,9 @@ final class SessionTracking {
     void collectNearbyDrops() {
         if (!session.canUseInventory()) return;
         boolean pickedUp = false;
-        final var source = session.storage;
-        final var collector = session.player;
+        var transaction = new SessionTransaction(session);
+        var source = transaction.storage;
+        var collector = transaction.player;
         if (source == null || collector == null) return;
         long now = System.currentTimeMillis();
         for (var drop : source.drops()) {
@@ -187,31 +186,12 @@ final class SessionTracking {
             if (Math.abs(x) >= PICKUP_REACH || Math.abs(z) >= PICKUP_REACH
                     || y + DROP_SIZE <= -PICKUP_VERTICAL_MARGIN
                     || y >= session.movement.posture.height() + PICKUP_VERTICAL_MARGIN) continue;
-            synchronized (source) {
-                if (!source.available(drop, System.currentTimeMillis())) continue;
-                int mode = collector.gameMode();
-                var snapshot = collector.inventory();
-                var insertion = snapshot.contents().insert(drop.stack());
-                if (insertion.remainder().equals(drop.stack())) continue;
-                if (session.events() != null) {
-                    var pickedStack = drop.stack().withCount(drop.stack().count() - insertion.remainder().count());
-                    var pickup = new PlayerItemPickupEvent(collector, drop.id(), pickedStack);
-                    session.events().call(pickup);
-                    if (pickup.isCancelled()) continue;
-                    var inventoryPickup = new InventoryPickupEvent(collector, drop.id(), pickedStack);
-                    session.events().call(inventoryPickup);
-                    if (inventoryPickup.isCancelled()) continue;
-                }
-
-                if (session.storage != source || session.player != collector
-                        || !source.available(drop, System.currentTimeMillis()) || !session.buildingReady()
-                        || !collector.commitInventory(snapshot, mode, insertion.inventory(), snapshot.equipment())) continue;
-                source.collect(drop, insertion.remainder());
-                if (insertion.remainder().count() == 0 && visibleDrops.containsKey(drop.id())) {
-                    session.sendPacket(new BedrockInventory.TakeItem(drop.id(), collector.entityRuntimeId()), true);
-                }
-                pickedUp = true;
+            var insertion = transaction.collect(drop);
+            if (insertion == null) continue;
+            if (insertion.remainder().count() == 0 && visibleDrops.containsKey(drop.id())) {
+                session.sendPacket(new BedrockInventory.TakeItem(drop.id(), collector.entityRuntimeId()), true);
             }
+            pickedUp = true;
         }
         if (pickedUp) session.inventory.sendBuildingInventory(false);
     }

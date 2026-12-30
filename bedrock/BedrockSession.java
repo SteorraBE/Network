@@ -399,8 +399,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             client.changeSkin(change);
         } else if (decoded instanceof LevelSoundEventPacket sound) {
             client.sound(sound);
-        } else if (decoded instanceof StackPackets.Requests requests) {
-            stacks.handle(requests.entries());
+        } else if (decoded instanceof StackPackets.Requests stackRequests) {
+            stacks.handle(stackRequests.entries());
         } else if (decoded instanceof InteractPacket interact) {
             inventory.handleInteract(interact);
         } else if (decoded instanceof PlayerActionPacket playerAction) {

@@ -309,19 +309,11 @@ final class SessionInventory {
     }
 
     void settleWindow(int width, boolean syncClient) {
-        List<BuildingInventory.Stack> overflow;
-        final var actor = session.player;
-        final var destination = session.storage;
-        if (actor == null) return;
-        synchronized (actor) {
-            if (actor != session.player || destination != session.storage || actor.closed()) return;
-            var snapshot = actor.inventory();
-            var result = snapshot.closeWindow(width, syncClient && actor.alive() && destination != null && !session.currentWorld.closed());
-            var next = result.inventory();
-            if (next == snapshot || !actor.commitInventory(snapshot, actor.gameMode(),
-                    next.contents(), next.equipment())) return;
-            overflow = result.overflow();
-        }
+        var transaction = new SessionTransaction(session);
+        var actor = transaction.player;
+        var destination = transaction.storage;
+        var overflow = transaction.closeWindow(width, syncClient);
+        if (overflow == null) return;
         if (destination != null) {
             for (var stack : overflow) {
                 destination.drop(stack, actor.x(), actor.y() - BedrockProtocol.PLAYER_POSITION_OFFSET + 0.15F, actor.z());

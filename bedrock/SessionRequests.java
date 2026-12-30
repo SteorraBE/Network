@@ -13,9 +13,14 @@ final class SessionRequests {
     private final NetworkPolicy.Bucket settings = new NetworkPolicy.Bucket(5, 1);
     private volatile int fps;
     private volatile long measured;
-    private volatile Options preferences = new Options(null, null);
+    private Options preferences = new Options(null, null);
 
-    Options preferences() { return preferences; }
+    synchronized Options preferences() { return preferences; }
+
+    private synchronized void updatePreferences(Options options) {
+        preferences = new Options(options.graphics() == null ? preferences.graphics() : options.graphics(),
+                options.profanity() == null ? preferences.profanity() : options.profanity());
+    }
 
     SessionRequests(BedrockSession session) { this.session = session; }
 
@@ -80,10 +85,7 @@ final class SessionRequests {
             case Music music -> session.sendPacket(new MissingMusic(music.id()), true);
             case Terrain terrain -> session.sendPacket(new MissingTerrain(terrain,
                     terrain.dimension() != session.currentWorld.settings().dimensionId()), true);
-            case Options options -> {
-                preferences = new Options(options.graphics() == null ? preferences.graphics() : options.graphics(),
-                        options.profanity() == null ? preferences.profanity() : options.profanity());
-            }
+            case Options options -> updatePreferences(options);
             case Diagnostics data -> {
                 if (data.fps() > 0 && data.fps() <= 10000 && Float.isFinite(data.clientTick())) {
                     fps = Math.round(data.fps());

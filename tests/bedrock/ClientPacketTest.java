@@ -341,6 +341,8 @@ class ClientPacketTest {
         receive(0x143, 1, 2, 1, 1);
         receive(0x143, 0, 1, 0);
         assertEquals(new ClientRequests.Options(2, false), session.requests.preferences());
+        receive(0x143, 1, 3, 0);
+        assertEquals(new ClientRequests.Options(3, false), session.requests.preferences());
         assertFalse(transport.isClosed());
     }
 

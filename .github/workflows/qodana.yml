@@ -36,6 +36,17 @@ jobs:
           ref: ${{ inputs.server_ref || 'main' }}
           path: SteorraBE
           persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: SteorraBE/steorra/pom.xml
+      - name: Resolve the server classpath
+        working-directory: SteorraBE
+        run: |
+          sh mvnw -B -ntp -f steorra/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.7.0:copy-dependencies \
+            "-DoutputDirectory=$GITHUB_WORKSPACE/.idea/lib"
       - name: Prepare Network analysis project
         run: python3 .github/qodana_project.py
       - name: Analyze Network

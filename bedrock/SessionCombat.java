@@ -439,7 +439,8 @@ final class SessionCombat {
     }
 
     boolean damagePlayer(int amount, String cause, long tick, DamageKind kind, SteorraPlayer attacker, long mobId) {
-        final var victim = session.player;
+        var transaction = new SessionTransaction(session);
+        var victim = transaction.player;
         if (amount <= 0 || victim == null || !victim.alive() || !victim.takesSurvivalDamage()) return false;
 
         if (kind != DamageKind.MELEE) amount = allowedDamage(amount, cause);
@@ -455,12 +456,7 @@ final class SessionCombat {
         int thorns = (attacker != null || mobId != 0) && (kind == DamageKind.MELEE || kind == DamageKind.PROJECTILE)
                 ? triggeredThorns(equipped) : -1;
         var worn = protection == 0 ? equipped : equipped.wearArmor(Math.max(1, amount / 4), thorns);
-        synchronized (victim) {
-            if (victim != session.player) return false;
-            if (kind == DamageKind.POISON) damage = Math.min(damage, victim.health() - 1);
-            if (victim.survivalSlots() != equipped || !victim.damage(damage)) return false;
-            if (worn != equipped) victim.setSurvivalSlots(worn);
-        }
+        if (!transaction.applyDamage(damage, kind, equipped, worn)) return false;
         if (worn != equipped) {
             session.inventory.sendArmorInventory();
             session.sendPacket(session.inventory.armorEquipment(), true);

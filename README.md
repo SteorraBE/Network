@@ -53,7 +53,7 @@ Automatic runs use SteorraBE's `main` branch. To test paired changes, choose **A
 
 [Network Qodana](https://github.com/SteorraBE/Network/actions/workflows/qodana.yml) scans pushes and pull requests to `main`. It reports findings as GitHub annotations and uploads the analysis report. Manual runs accept a SteorraBE branch, tag or commit.
 
-The workflow generates a temporary Maven project from the server POM so Qodana can resolve server types while reporting on Network files. The test and analysis workflows require a SteorraBE revision with standalone Network support.
+The workflow resolves dependencies from the server POM and generates a temporary IntelliJ project. It maps the repository root and `tests/` to the Network package so annotations point to the original files. Server sources provide type information while findings stay scoped to Network.
 
 ## Contributing
 

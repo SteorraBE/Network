@@ -111,6 +111,29 @@ class ItemDropTest {
     }
 
     @Test
+    void staleTransactionCannotDamagePlayerOrCollectItems() throws InterruptedException {
+        var transaction = new SessionTransaction(session);
+        var inventory = player.inventory();
+        int health = player.health();
+        storage.drop(stone, 8.5F, 64, 8.5F);
+        var drop = storage.drops().getFirst();
+        Thread.sleep(Math.max(0L, drop.pickupAt() - System.currentTimeMillis()) + 10L);
+        assertTrue(storage.available(drop, System.currentTimeMillis()));
+        session.storage = new BuildingStorage(world, null);
+        try {
+            var equipment = inventory.equipment();
+            assertFalse(transaction.applyDamage(1, com.jaiden.steorra.api.item.EnchantmentRegistry.DamageKind.MELEE,
+                    equipment, equipment));
+            assertNull(transaction.collect(drop));
+            assertSame(inventory, player.inventory());
+            assertEquals(health, player.health());
+            assertEquals(List.of(drop), storage.drops());
+        } finally {
+            session.storage = storage;
+        }
+    }
+
+    @Test
     void pickupUsesExpandedPlayerBoxAndCurrentPosture() throws InterruptedException {
         setInventory(BuildingInventory.empty());
         storage.drop(stone, 9.9F, 64, 9.9F);
