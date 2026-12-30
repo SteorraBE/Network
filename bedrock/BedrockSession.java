@@ -1127,7 +1127,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
     void finishExchange(SteorraPlayer actor, PlayerLocation destination) {
         transport.execute(() -> {
-            if (!canTravel(actor) || currentWorld != destination.world()) return;
+            if (!canTravel(actor) || !destination.isInWorld(currentWorld)) return;
             inventory.closeActiveInventory();
             moveToDestination(actor.inputTick(), false, destination);
             publishPlayerState();

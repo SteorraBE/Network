@@ -49,6 +49,12 @@ The [Network tests workflow](https://github.com/SteorraBE/Network/actions/workfl
 
 Automatic runs use SteorraBE's `main` branch. To test paired changes, choose **Actions → Network tests → Run workflow** and enter the SteorraBE branch, tag or commit.
 
+## Code quality
+
+[Network Qodana](https://github.com/SteorraBE/Network/actions/workflows/qodana.yml) scans pushes and pull requests to `main`. It reports findings as GitHub annotations and uploads the analysis report. Manual runs accept a SteorraBE branch, tag or commit.
+
+The workflow generates a temporary Maven project from the server POM so Qodana can resolve server types while reporting on Network files. The test and analysis workflows require a SteorraBE revision with standalone Network support.
+
 ## Contributing
 
 Edit and commit network sources here. Local SteorraBE builds include uncommitted Network edits. Merge changes into Network's `main` branch before publishing dependent SteorraBE changes. Each server release records the Network commit used for the build.

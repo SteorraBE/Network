@@ -45,6 +45,17 @@ jobs:
           ref: ${{ inputs.server_ref || 'main' }}
           path: SteorraBE
           persist-credentials: false
+      - name: Check server compatibility
+        shell: pwsh
+        run: |
+          git log -1 --format="SteorraBE %H %s"
+          [xml]$pom = Get-Content -Raw steorra/pom.xml
+          $sources = $pom.project.build.plugins.plugin.executions.execution.configuration.sources.source
+          foreach ($root in @('../../Network', '../../Network/tests')) {
+            if (!(Test-Path "steorra/$root") -or $sources -notcontains ('${project.basedir}/' + $root)) {
+              throw "SteorraBE must include $root as a Maven source. Select a server revision with standalone Network support (78fda64 or later)."
+            }
+          }
       - uses: actions/setup-java@v6
         with:
           distribution: temurin

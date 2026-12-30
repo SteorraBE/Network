@@ -313,11 +313,12 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         var second = sessions.get(b.uniqueId());
         if (first == null || second == null || !first.canTravel(a) || !second.canTravel(b)
                 || first.movement.awaitingTeleport || second.movement.awaitingTeleport) return false;
+        World world = first.currentWorld;
         var from = location(a);
         var to = location(b);
-        if (!safe(from) || !safe(to)) return false;
-        var left = new PlayerLocation(to.world(), to.x(), to.y(), to.z(), from.yaw(), from.pitch());
-        var right = new PlayerLocation(from.world(), from.x(), from.y(), from.z(), to.yaw(), to.pitch());
+        if (!from.isInWorld(world) || !to.isInWorld(world) || !safe(world, from) || !safe(world, to)) return false;
+        var left = new PlayerLocation(world, to.x(), to.y(), to.z(), from.yaw(), from.pitch());
+        var right = new PlayerLocation(world, from.x(), from.y(), from.z(), to.yaw(), to.pitch());
         if (eventBus != null) {
             var one = new PlayerTeleportEvent(a, from, left);
             var two = new PlayerTeleportEvent(b, to, right);
@@ -330,7 +331,7 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         synchronized (order ? a : b) {
             synchronized (order ? b : a) {
                 if (!first.canTravel(a) || !second.canTravel(b) || !location(a).equals(from)
-                        || !location(b).equals(to) || !safe(left) || !safe(right)) return false;
+                        || !location(b).equals(to) || !safe(world, left) || !safe(world, right)) return false;
                 a.updateInput(left.x(), left.y(), left.z(), left.pitch(), left.yaw(), left.yaw(), true, a.inputTick());
                 b.updateInput(right.x(), right.y(), right.z(), right.pitch(), right.yaw(), right.yaw(), true, b.inputTick());
             }
@@ -344,9 +345,9 @@ public final class BedrockPlayerTracker implements BuildingStorage.SpawnerHandle
         return new PlayerLocation(player.world(), player.x(), player.y(), player.z(), player.yaw(), player.pitch());
     }
 
-    private static boolean safe(PlayerLocation pos) {
-        return pos.world().rules().containsPlayer(pos.x(), pos.z()) && PlayerCollision.safeStanding(
-                pos.world(), pos.x(), pos.y() - BedrockProtocol.PLAYER_POSITION_OFFSET, pos.z());
+    private static boolean safe(World world, PlayerLocation pos) {
+        return world.rules().containsPlayer(pos.x(), pos.z()) && PlayerCollision.safeStanding(
+                world, pos.x(), pos.y() - BedrockProtocol.PLAYER_POSITION_OFFSET, pos.z());
     }
 
     public void rotate(SteorraPlayer player, float degrees) {
