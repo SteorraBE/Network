@@ -935,6 +935,52 @@ class ClientPacketTest {
     }
 
     @Test
+    void rejectedMovementRejectsEmbeddedRequestAndRestoresInventory() {
+        var action = new StackPackets.Action(0, 1, new StackPackets.Slot(12, 0, 0), new StackPackets.Slot(59, 0, 0));
+        var request = new StackPackets.Request(-9, List.of(action));
+        var stack = new BuildingInventory.Stack(ItemRegistry.materialIndex("minecraft:stone"), 2);
+        session.player.setActiveInventory(BuildingInventory.empty().withSlot(0, stack));
+        var input = new PlayerAuthInputPacket(0, 0, 1000, session.player.y(), 8.5F,
+                0, 0, 0, List.of(36), 1, 0, 0, 0, 0, 2, 0, 0, 0, List.of(), null, null,
+                0, 0, 0, 0, 1, 0, 0, null, request);
+        session.handleBatch(BedrockBatch.encode(input, true));
+        var rejection = new StackPackets.Responses(List.of(new StackPackets.Result(-9, false)));
+        assertArrayEquals(BedrockBatch.encode(rejection, true), transport.sent.getFirst());
+        assertTrue(transport.sent.size() > 2);
+        session.stacks.handle(List.of(request));
+        assertEquals(2, session.player.activeInventory().slots().getFirst().count());
+        assertEquals(0, session.player.activeInventory().cursor().count());
+    }
+
+    @Test
+    void rejectedItemUseReturnsAuthoritativeInventoryEvenDuringCorrectionCooldown() {
+        var use = new BedrockInventory.ItemUse(1, null, 0, 0, 0, BedrockInventory.ItemStack.EMPTY);
+        for (int tick : new int[]{2, 3}) {
+            transport.sent.clear();
+            var input = new PlayerAuthInputPacket(0, 0, 1000, session.player.y(), 8.5F,
+                    0, 0, 0, List.of(34), 1, 0, 0, 0, 0, tick, 0, 0, 0, List.of(), null, null,
+                    0, 0, 0, 0, 1, 0, 0, use, null);
+            session.movement.handlePlayerAuthInput(input);
+            var cursor = BedrockBatch.encode(new BedrockInventory.CursorItem(BedrockInventory.ItemStack.EMPTY), true);
+            assertTrue(transport.sent.stream().anyMatch(bytes -> Arrays.equals(bytes, cursor)));
+        }
+    }
+
+    @Test
+    void skippedInputNumbersCannotStepUpAFullBlock() {
+        world.setBlockState(9, 64, 8, DATA.blockStates().type("minecraft:stone").defaultState());
+        for (int tick : new int[]{2, 20}) {
+            var input = new PlayerAuthInputPacket(0, 0, tick == 2 ? 8.5F : 9.5F,
+                    64 + BedrockProtocol.PLAYER_POSITION_OFFSET + (tick == 2 ? 0 : 1), 8.5F,
+                    0, 0, 0, List.of(), 1, 0, 0, 0, 0, tick, 0, 0, 0, List.of(), null, null,
+                    0, 0, 0, 0, 1, 0, 0, null, null);
+            session.handleBatch(BedrockBatch.encode(input, true));
+        }
+        assertEquals(8.5F, session.player.x());
+        assertEquals(2, session.player.inputTick());
+    }
+
+    @Test
     void embeddedStackRequestPreservesMovementFields() {
         var action = new StackPackets.Action(0, 1, new StackPackets.Slot(12, 0, 0), new StackPackets.Slot(59, 0, 0));
         var request = new StackPackets.Request(-1, List.of(action));

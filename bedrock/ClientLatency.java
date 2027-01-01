@@ -12,6 +12,7 @@ final class ClientLatency {
     private final long[] gaps = new long[WINDOW];
     private final int[] expired = new int[WINDOW];
     private long sent, token, previousInput;
+    private long lastEcho, lastReply;
     private boolean pending, started, hasInput;
 
     synchronized NetworkStackLatencyPacket probe(long now) {
@@ -29,6 +30,8 @@ final class ClientLatency {
     synchronized void reply(long timestamp, long now) {
         if (!pending || timestamp != token || now - sent < 0) return;
         pending = false;
+        lastEcho = Math.max(1, now - sent);
+        lastReply = now;
         int index = slot(now);
         replies[index] = Math.max(replies[index], Math.max(1, now - sent));
     }
@@ -44,6 +47,7 @@ final class ClientLatency {
 
     synchronized void reset() {
         pending = started = hasInput = false;
+        lastEcho = 0;
         java.util.Arrays.fill(seconds, Long.MIN_VALUE);
     }
 
@@ -68,7 +72,8 @@ final class ClientLatency {
             missed += expired[i];
         }
         String wait = pending && now - sent >= SECOND ? " | Waiting " + duration(now - sent) : "";
-        return "Bedrock 10s | Echo peak " + duration(peak) + " | Input gap peak " + duration(gap)
+        long latest = now - lastReply < WINDOW * SECOND ? lastEcho : 0;
+        return "Bedrock 10s | Latest echo " + duration(latest) + " | Echo peak " + duration(peak) + " | Input gap peak " + duration(gap)
                 + " | Unanswered " + missed + wait;
     }
 

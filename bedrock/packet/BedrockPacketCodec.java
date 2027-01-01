@@ -22,7 +22,7 @@ public final class BedrockPacketCodec {
     private static final int MAX_PLAYER_AUTH_INPUT_FLAGS = 128;
     private static final int MAX_PLAYER_BLOCK_ACTIONS = 100;
     private static final int MAX_SWING_SOURCE_BYTES = 32;
-    private static final int MAX_TEXT_BYTES = 65_536;
+    private static final int MAX_TEXT_BYTES = 1024;
 
     private BedrockPacketCodec() {}
 

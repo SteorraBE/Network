@@ -30,14 +30,17 @@ public final class BedrockBatch {
         return compress(batchBytes);
     }
 
-    static byte[] encodeMoves(java.util.List<BedrockPacket> moves) {
-        if (moves.size() == 1) return encode(moves.getFirst(), true);
-        ByteBuf batch = Unpooled.buffer(moves.size() * 48);
+    static final int GROUP_LIMIT = 16;
+
+    static byte[] encodeGroup(java.util.List<BedrockPacket> packets) {
+        if (packets.isEmpty() || packets.size() > GROUP_LIMIT) throw new IllegalArgumentException("Invalid group size");
+        if (packets.size() == 1) return encode(packets.getFirst(), true);
+        ByteBuf batch = Unpooled.buffer(packets.size() * 48);
         try {
-            for (var move : moves) {
-                ByteBuf payload = BedrockPacketCodec.encode(move);
+            for (var packet : packets) {
+                ByteBuf payload = BedrockPacketCodec.encode(packet);
                 try {
-                    int id = move.packetId();
+                    int id = packet.packetId();
                     BedrockBinary.writeUnsignedVarInt(batch, varIntSize(id) + payload.readableBytes());
                     BedrockBinary.writeUnsignedVarInt(batch, id);
                     batch.writeBytes(payload);

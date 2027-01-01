@@ -31,7 +31,7 @@ final class BedrockPlayerMovement {
         return y < world.settings().minY() - WORLD_MARGIN;
     }
 
-    static boolean blocked(SteorraPlayer player, PlayerAuthInputPacket input, Posture posture, int ticks) {
+    static boolean blocked(SteorraPlayer player, PlayerAuthInputPacket input, Posture posture) {
         if (player.gameMode() == 6) return false;
         World world = player.world();
         double fromY = feetY(player.y());
@@ -53,7 +53,7 @@ final class BedrockPlayerMovement {
                     && Math.abs(dy) <= 0.6 && PlayerCollision.canSlideAroundCorner(world,
                     player.x(), fromY, player.z(), input.positionX(), toY, input.positionZ(), height)) return false;
 
-            double maxRise = ticks > 1 ? 1.25 : 0.6;
+            double maxRise = 0.6;
             if (Math.abs(dy) <= 0.025 || Math.abs(dy) > maxRise) return true;
             double upperY = Math.max(fromY, toY);
             for (int i = 0; i <= steps; i++) {

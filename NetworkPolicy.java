@@ -2,6 +2,7 @@ package com.jaiden.steorra.core.network;
 
 import com.jaiden.steorra.core.Server;
 import com.jaiden.steorra.core.network.bedrock.BedrockProtocol;
+import com.jaiden.steorra.core.network.bedrock.BedrockSession;
 import com.jaiden.steorra.core.network.bedrock.auth.BedrockIdentity;
 
 import java.net.InetAddress;
@@ -12,8 +13,9 @@ public final class NetworkPolicy {
     public enum Decision { ACCEPT, WAIT, FULL, DUPLICATE, DENIED, EXPIRED }
     private static final int ADDRESS_LIMIT = 8192;
     private final Map<InetAddress, Source> sources = new LinkedHashMap<>(128, 0.75f, true);
-    private final Set<UUID> active = new HashSet<>();
-    private final LinkedHashMap<UUID, Long> waiting = new LinkedHashMap<>();
+    private final Map<UUID, Admission> active = new HashMap<>();
+    private final LinkedHashMap<UUID, Admission> waiting = new LinkedHashMap<>();
+    private boolean positionsChanged;
     private final int capacity, queueSize, packets, packetBurstSeconds, datagrams, connections;
     private final long queueNanos;
     private final com.jaiden.steorra.core.admin.AccessRules access;
@@ -22,6 +24,42 @@ public final class NetworkPolicy {
     private final OfflineWindow offlineGlobal;
     private final Source overflow;
     private final Semaphore authentication = new Semaphore(32);
+    private final Set<BedrockSession> sessions = new HashSet<>();
+    private boolean draining;
+    public final NetworkTraffic traffic = new NetworkTraffic();
+    private long downloads, refusals, completedPacks, chunkBytes;
+
+    public record Summary(int active, int capacity, int queued, int queueLimit, int connections,
+                          boolean draining, long downloads, long refusals, long completedPacks, long chunkBytes) {}
+    public record QueueEntry(int position, long waitedSeconds, long remainingSeconds) {}
+
+    public synchronized Summary summary() {
+        return new Summary(active.size(), capacity, waiting.size(), queueSize, sessions.size(),
+                draining, downloads, refusals, completedPacks, chunkBytes);
+    }
+
+    public synchronized void requestedPack() { downloads++; }
+    public synchronized void refusedPack() { refusals++; }
+    public synchronized void completedPacks() { completedPacks++; }
+    public synchronized void sentPackChunk(int length) { chunkBytes += length; }
+
+    public synchronized boolean attach(BedrockSession session) {
+        return !draining && sessions.add(session);
+    }
+
+    public synchronized void detach(BedrockSession session) { sessions.remove(session); }
+
+    public void drain() {
+        List<BedrockSession> pending;
+        synchronized (this) {
+            draining = true;
+            pending = List.copyOf(sessions);
+        }
+        var closed = pending.stream().map(BedrockSession::shutdown)
+                .toArray(java.util.concurrent.CompletableFuture<?>[]::new);
+        java.util.concurrent.CompletableFuture.allOf(closed)
+                .completeOnTimeout(null, 2, java.util.concurrent.TimeUnit.SECONDS).join();
+    }
 
     public NetworkPolicy(Map<?, ?> config) {
         capacity = number(config, "max-players", 100, 1, 10000);
@@ -36,7 +74,7 @@ public final class NetworkPolicy {
         Arrays.setAll(offline, ignored -> new OfflineWindow(perBucket));
         overflow = new Source(datagrams, connections);
         int protocol = number(config, "protocol", BedrockProtocol.PROTOCOL_VERSION, 1, Integer.MAX_VALUE);
-        if (protocol != BedrockProtocol.PROTOCOL_VERSION)
+        if (!BedrockProtocol.supports(protocol))
             throw new IllegalArgumentException("Installed Bedrock codec requires protocol " + BedrockProtocol.PROTOCOL_VERSION);
         Object enabled = config.get("whitelist-enabled");
         if (config.containsKey("whitelist-enabled") && !(enabled instanceof Boolean))
@@ -74,35 +112,110 @@ public final class NetworkPolicy {
         return access.denial(user) == null;
     }
 
-    public synchronized Decision enter(BedrockIdentity user, long now) {
-        if (!permits(user)) return Decision.DENIED;
-        var id = Objects.requireNonNull(user.identity());
-        if (active.contains(id) || waiting.containsKey(id)) return Decision.DUPLICATE;
-        if (active.size() < capacity && waiting.isEmpty()) {
-            active.add(id);
-            return Decision.ACCEPT;
+    public final class Admission {
+        private final UUID id;
+        private final String name;
+        private final long started;
+        private volatile Decision decision;
+        private int position;
+
+        private Admission(BedrockIdentity user, long started, Decision decision) {
+            this.id = user.identity();
+            this.name = user.displayName();
+            this.started = started;
+            this.decision = decision;
         }
-        if (waiting.size() >= queueSize) return Decision.FULL;
-        waiting.put(id, now);
-        return Decision.WAIT;
+
+        public Decision decision() { return decision; }
+
+        public int position() {
+            synchronized (NetworkPolicy.this) {
+                if (decision != Decision.WAIT) return 0;
+                if (positionsChanged) {
+                    int index = 0;
+                    for (var ticket : waiting.values()) ticket.position = ++index;
+                    positionsChanged = false;
+                }
+                return position;
+            }
+        }
+
+        public Decision poll(long now) {
+            synchronized (NetworkPolicy.this) {
+                if (decision != Decision.WAIT) return decision;
+                if (draining) return Decision.DENIED;
+                expire(now);
+                if (decision == Decision.WAIT && now - started >= queueNanos) {
+                    waiting.remove(id, this);
+                    positionsChanged = true;
+                    decision = Decision.EXPIRED;
+                }
+                if (decision == Decision.WAIT && active.size() < capacity && waiting.firstEntry().getValue() == this) {
+                    waiting.pollFirstEntry();
+                    positionsChanged = true;
+                    active.put(id, this);
+                    decision = Decision.ACCEPT;
+                }
+                return decision;
+            }
+        }
+
+        public void release() {
+            synchronized (NetworkPolicy.this) {
+                if (waiting.remove(id, this)) positionsChanged = true;
+                else if (!active.remove(id, this)) return;
+                decision = Decision.DENIED;
+            }
+        }
+    }
+
+    private void expire(long now) {
+        while (!waiting.isEmpty() && now - waiting.firstEntry().getValue().started >= queueNanos) {
+            waiting.pollFirstEntry().getValue().decision = Decision.EXPIRED;
+            positionsChanged = true;
+        }
+    }
+
+    public synchronized Admission reserve(BedrockIdentity user, long now) {
+        var id = Objects.requireNonNull(user.identity());
+        if (draining || !permits(user)) return new Admission(user, now, Decision.DENIED);
+        expire(now);
+        if (active.containsKey(id) || waiting.containsKey(id)) return new Admission(user, now, Decision.DUPLICATE);
+        boolean ready = active.size() < capacity && waiting.isEmpty();
+        if (!ready && waiting.size() >= queueSize) return new Admission(user, now, Decision.FULL);
+        var ticket = new Admission(user, now, ready ? Decision.ACCEPT : Decision.WAIT);
+        (ready ? active : waiting).put(id, ticket);
+        if (!ready) ticket.position = waiting.size();
+        return ticket;
+    }
+
+    public synchronized Optional<QueueEntry> queued(String name, long now) {
+        expire(now);
+        int position = 0;
+        for (var ticket : waiting.values()) {
+            position++;
+            if (ticket.name.equalsIgnoreCase(name)) {
+                long elapsed = Math.max(0, now - ticket.started);
+                return Optional.of(new QueueEntry(position, elapsed / 1_000_000_000L,
+                        Math.ceilDiv(queueNanos - elapsed, 1_000_000_000L)));
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Decision enter(BedrockIdentity user, long now) {
+        return reserve(user, now).decision();
     }
 
     public synchronized Decision poll(UUID id, long now) {
-        Long start = waiting.get(id);
-        if (start == null) return Decision.DENIED;
-        if (now - start >= queueNanos) {
-            waiting.remove(id);
-            return Decision.EXPIRED;
-        }
-        if (active.size() == capacity || !waiting.firstEntry().getKey().equals(id)) return Decision.WAIT;
-        waiting.remove(id);
-        active.add(id);
-        return Decision.ACCEPT;
+        var ticket = waiting.get(id);
+        return ticket == null ? Decision.DENIED : ticket.poll(now);
     }
 
     public synchronized void leave(UUID id) {
-        waiting.remove(id);
-        active.remove(id);
+        var ticket = active.get(id);
+        if (ticket == null) ticket = waiting.get(id);
+        if (ticket != null) ticket.release();
     }
 
     synchronized boolean allowOffline(InetAddress address, long now) {

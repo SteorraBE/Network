@@ -40,6 +40,7 @@ public final class RakNetSession implements BedrockTransport {
 
     private enum State {
         CONNECTING,
+        REQUEST_ACCEPTED,
         CONNECTED,
         CLOSED
     }
@@ -60,7 +61,7 @@ public final class RakNetSession implements BedrockTransport {
     private final int[] latestSequenceIndex = new int[MAX_ORDER_CHANNELS];
     private final int[] outgoingOrderIndex = new int[MAX_ORDER_CHANNELS];
 
-    private State state = State.CONNECTING;
+    private volatile State state = State.CONNECTING;
     private static final int ACK_DELAY_MILLIS = 10;
     private final int[] pendingAcks = new int[128];
     private int ackCount;
@@ -71,7 +72,8 @@ public final class RakNetSession implements BedrockTransport {
     private final int[] outgoingSequenceIndex = new int[MAX_ORDER_CHANNELS];
     private int outgoingSplitId;
     private long lastReceiveMillis = System.currentTimeMillis();
-    private double smoothedRttMillis = -1.0;
+    private volatile double smoothedRttMillis = -1.0;
+    private volatile long retransmissions;
     private double rttVarianceMillis;
     private long retransmitTimeoutMillis = RakNetConstants.RETRANSMIT_TIMEOUT_MILLIS;
 
@@ -122,6 +124,7 @@ public final class RakNetSession implements BedrockTransport {
     }
 
     public void handleDatagram(ByteBuf datagram) {
+        if (isClosed()) return;
         lastReceiveMillis = System.currentTimeMillis();
         if (datagram.readableBytes() < 4) {
             return;
@@ -158,6 +161,7 @@ public final class RakNetSession implements BedrockTransport {
     }
 
     public void handleAcknowledgement(ByteBuf packet, boolean negative) {
+        if (isClosed()) return;
         lastReceiveMillis = System.currentTimeMillis();
         if (packet.readableBytes() < 2) {
             return;
@@ -256,8 +260,31 @@ public final class RakNetSession implements BedrockTransport {
     }
 
     @Override
+    public String transportName() { return "RakNet"; }
+
+    @Override
+    public String connectionMetrics() {
+        double rtt = smoothedRttMillis;
+        return "RakNet | RTT " + (rtt < 0 ? "pending" : Math.round(rtt) + " ms")
+                + " | Retransmissions " + retransmissions + " | MTU " + mtu;
+    }
+
+    @Override
+    public int chunkStreamByteBudget() {
+        return terrainBudget(smoothedRttMillis, sentDatagrams.size(), mtu);
+    }
+
+    static int terrainBudget(double rtt, int inFlight, int mtu) {
+        int available = MAX_IN_FLIGHT_RELIABLE_DATAGRAMS - inFlight - 16;
+        if (available <= 0) return 0;
+        int limit = rtt >= 300 ? 8192 : rtt >= 150 ? 16384 : 32768;
+        if (inFlight >= MAX_IN_FLIGHT_RELIABLE_DATAGRAMS / 2) limit /= 2;
+        return Math.min(limit, available * (mtu - 64));
+    }
+
+    @Override
     public boolean canSendChunks() {
-        return context.channel().isWritable() && pendingReliableFrames.isEmpty()
+        return !isClosed() && context.channel().isWritable() && pendingReliableFrames.isEmpty()
                 && sentDatagrams.size() < MAX_IN_FLIGHT_RELIABLE_DATAGRAMS;
     }
 
@@ -274,11 +301,15 @@ public final class RakNetSession implements BedrockTransport {
         if (ackTask != null) ackTask.cancel(false);
         ackTask = null;
         ackCount = 0;
-        bedrockSession.close();
+        receivedDatagrams.clear();
+        receivedReliableFrames.clear();
         sentDatagrams.clear();
         pendingReliableFrames.clear();
         splitPackets.clear();
         orderedBuffers.forEach(Map::clear);
+        bufferedBytes = 0;
+        orderedCount = 0;
+        bedrockSession.close();
         System.out.println("[RakNet] Session " + remoteAddress + " closed: " + reason);
     }
 
@@ -522,7 +553,7 @@ public final class RakNetSession implements BedrockTransport {
     }
 
     private void handleConnectionRequest(byte[] payload) {
-        if (payload.length < 18 || state == State.CLOSED) {
+        if (payload.length < 18 || state == State.CLOSED || state == State.CONNECTED) {
             return;
         }
 
@@ -550,12 +581,13 @@ public final class RakNetSession implements BedrockTransport {
         }
         output.writeLong(requestTime);
         output.writeLong(RakNetInfo.timeMillis());
+        state = State.REQUEST_ACCEPTED;
         sendReliableOrdered(toByteArray(output));
         System.out.println("[RakNet] ConnectionRequestAccepted -> " + remoteAddress);
     }
 
     private void handleNewIncomingConnection(byte[] payload) {
-        if (state == State.CLOSED) {
+        if (state != State.REQUEST_ACCEPTED) {
             return;
         }
         state = State.CONNECTED;
@@ -770,6 +802,7 @@ public final class RakNetSession implements BedrockTransport {
             return;
         }
         sent.attempts++;
+        retransmissions++;
         sent.lastSendMillis = nowMillis;
         sendRaw(sent.bytes);
     }

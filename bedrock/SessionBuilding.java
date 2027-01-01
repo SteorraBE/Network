@@ -127,6 +127,24 @@ final class SessionBuilding {
         return true;
     }
 
+    void correctItemUse(BedrockInventory.ItemUse use) {
+        var block = use.clickedBlock();
+        var clicked = block == null ? null : new BlockPosition(block.x(), block.y(), block.z());
+        if (clicked != null && session.chunks.isWatching(clicked) && BlockAttachments.inside(session.currentWorld, clicked)) {
+            session.chunks.sendAuthoritativeBlock(clicked);
+            if (use.action() == BedrockInventory.ItemUse.PLACE) {
+                var target = BedrockBuilding.placementTarget(session.player, use);
+                if (target != null) {
+                    session.chunks.sendAuthoritativeBlock(target);
+                    if (isDoorItem(use.item().itemId())) {
+                        var upper = BlockAttachments.above(target);
+                        if (BlockAttachments.inside(session.currentWorld, upper)) session.chunks.sendAuthoritativeBlock(upper);
+                    }
+                }
+            }
+        }
+    }
+
     void handleItemUse(BedrockInventory.ItemUse use, float yaw) {
         handleItemUse(use, yaw, session.player.pitch(), session.movement.posture == Posture.CROUCHING);
     }
@@ -140,19 +158,7 @@ final class SessionBuilding {
                     use.action() == BedrockInventory.ItemUse.USE_IN_AIR ? "AIR" : "BLOCK", clicked);
             session.events().call(event);
             if (event.isCancelled()) {
-                if (clicked != null) {
-                    session.chunks.sendAuthoritativeBlock(clicked);
-                    if (use.action() == BedrockInventory.ItemUse.PLACE) {
-                        var target = BedrockBuilding.placementTarget(session.player, use);
-                        if (target != null) {
-                            session.chunks.sendAuthoritativeBlock(target);
-                            if (isDoorItem(use.item().itemId())) {
-                                var upper = BlockAttachments.above(target);
-                                if (BlockAttachments.inside(session.currentWorld, upper)) session.chunks.sendAuthoritativeBlock(upper);
-                            }
-                        }
-                    }
-                }
+                correctItemUse(use);
                 session.inventory.sendBuildingInventory(false);
                 return;
             }

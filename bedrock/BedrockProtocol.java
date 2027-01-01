@@ -4,6 +4,7 @@ public final class BedrockProtocol {
     private BedrockProtocol() {}
 
     public static final int PROTOCOL_VERSION = 2259;
+    public static boolean supports(int protocol) { return protocol == PROTOCOL_VERSION; }
     public static final String MINECRAFT_VERSION = "1.26.70";
     public static final int RAKNET_FRAME_ID = 0xFE;
     public static final float PLAYER_POSITION_OFFSET = 1.62F;

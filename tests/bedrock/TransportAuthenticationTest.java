@@ -76,6 +76,10 @@ class TransportAuthenticationTest {
     }
 
     private static BedrockSession login(Transport transport, LoginPacket packet) throws Exception {
+        return login(fixture, transport, packet);
+    }
+
+    static BedrockSession login(LoginFixture fixture, Transport transport, LoginPacket packet) throws Exception {
         var session = new BedrockSession(transport, fixture.service);
         int protocol = packet.protocolVersion();
         session.handleBatch(new byte[]{6, (byte) BedrockProtocol.REQUEST_NETWORK_SETTINGS_PACKET, 1,
@@ -120,11 +124,13 @@ class TransportAuthenticationTest {
         }
     }
 
-    private static final class Transport implements BedrockTransport {
+    static final class Transport implements BedrockTransport {
         private final boolean bound;
-        private final LinkedBlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
-        private final List<byte[]> sent = new ArrayList<>();
-        private boolean closed;
+        final LinkedBlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+        final List<byte[]> sent = new ArrayList<>();
+        volatile boolean closed;
+        String reason;
+        boolean writable = true;
         private boolean rejectBinding;
         private PublicKey boundKey;
 
@@ -132,7 +138,8 @@ class TransportAuthenticationTest {
 
         @Override public void execute(Runnable task) { tasks.add(task); }
         @Override public boolean isClosed() { return closed; }
-        @Override public void close(String reason) { closed = true; }
+        @Override public void close(String reason) { this.reason = reason; closed = true; }
+        @Override public boolean canSendChunks() { return writable; }
         @Override public void sendBatch(byte[] batch) { sent.add(batch); }
         @Override public InetSocketAddress remoteAddress() { return new InetSocketAddress("127.0.0.1", 19132); }
         @Override public boolean bindsLoginIdentity() { return bound; }

@@ -14,6 +14,8 @@ public interface BedrockTransport {
 
     default String connectionMetrics() { return ""; }
 
+    default String transportName() { return "Bedrock"; }
+
     boolean isClosed();
 
     void close(String reason);

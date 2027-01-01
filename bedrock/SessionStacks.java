@@ -17,13 +17,23 @@ final class SessionStacks {
 
     SessionStacks(BedrockSession session) { this.session = session; }
 
+    private boolean remember(int id) {
+        boolean fresh = recent.add(id);
+        if (recent.size() > 512) recent.removeFirst();
+        return fresh;
+    }
+
+    void reject(StackPackets.Request request) {
+        remember(request.id());
+        session.sendPacket(new StackPackets.Responses(List.of(new StackPackets.Result(request.id(), false))), true);
+    }
+
     void handle(List<StackPackets.Request> requests) {
         if (!session.buildingReady() || requests.isEmpty()) return;
         var results = new ArrayList<StackPackets.Result>(requests.size());
         boolean ok = true;
         for (var request : requests) {
-            boolean fresh = recent.add(request.id());
-            if (recent.size() > 512) recent.removeFirst();
+            boolean fresh = remember(request.id());
             ok = ok && fresh && session.inventory.acceptTransaction() && apply(request);
             results.add(new StackPackets.Result(request.id(), ok));
         }

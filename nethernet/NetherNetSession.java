@@ -15,6 +15,7 @@ import org.cloudburstmc.netty.util.nethernet.TransportIdentityBinding;
 
 import java.net.InetSocketAddress;
 import java.security.PublicKey;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implements BedrockTransport {
@@ -22,6 +23,8 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
 
     private final NetherNetChannel channel;
     private final BedrockSession session = new BedrockSession(this);
+    private ScheduledFuture<?> maintenance;
+    private volatile boolean stopped;
 
     NetherNetSession(NetherNetChannel channel) {
         this.channel = channel;
@@ -29,12 +32,12 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
 
     @Override
     public void channelActive(ChannelHandlerContext context) {
+        if (stopped || maintenance != null) return;
         if (!NetworkPolicy.current().allow(remoteAddress().getAddress(), false, true, System.nanoTime())) {
             close("connection limit");
             return;
         }
-        var timeout = context.executor().scheduleAtFixedRate(session::checkConnection, 1, 1, TimeUnit.SECONDS);
-        channel.closeFuture().addListener(future -> timeout.cancel(false));
+        maintenance = context.executor().scheduleAtFixedRate(session::checkConnection, 1, 1, TimeUnit.SECONDS);
         context.fireChannelActive();
     }
 
@@ -50,10 +53,22 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
     @Override
     public void channelInactive(ChannelHandlerContext context) {
         try {
-            session.close();
+            stop();
         } finally {
             context.fireChannelInactive();
         }
+    }
+
+    @Override
+    public void handlerRemoved(ChannelHandlerContext context) {
+        stop();
+    }
+
+    private void stop() {
+        if (stopped) return;
+        stopped = true;
+        if (maintenance != null) maintenance.cancel(false);
+        session.close();
     }
 
     @Override
@@ -78,18 +93,19 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
 
     @Override
     public void execute(Runnable task) {
-        if (channel.isOpen()) channel.eventLoop().execute(task);
+        if (!stopped && channel.isOpen()) channel.eventLoop().execute(task);
     }
 
     @Override
     public void executeCombat(Runnable task) {
+        if (stopped) return;
         if (channel.eventLoop().inEventLoop() && channel.isActive()) task.run();
         else execute(task);
     }
 
     @Override
     public boolean isClosed() {
-        return !channel.isActive();
+        return stopped || !channel.isActive();
     }
 
     @Override
@@ -115,6 +131,9 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
     }
 
     @Override
+    public String transportName() { return "NetherNet"; }
+
+    @Override
     public String connectionMetrics() {
         var stats = channel.sctpStats();
         if (stats == null) return "NetherNet | RTT unavailable";
@@ -125,7 +144,7 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
 
     @Override
     public boolean canSendChunks() {
-        return channel.isWritable();
+        return !isClosed() && channel.isWritable();
     }
 
     @Override

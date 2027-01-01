@@ -1,6 +1,8 @@
 package com.jaiden.steorra.core.network.bedrock;
 
 import com.jaiden.steorra.api.item.NativeItemRegistry;
+import com.jaiden.steorra.core.network.bedrock.packet.ResourcePackDataInfoPacket;
+import java.util.List;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -63,6 +65,16 @@ public final class NativeItemPack {
 
     public UUID id() { return id; }
     public String version() { return "1.0.0"; }
+    boolean matches(String requested) {
+        return id.toString().equalsIgnoreCase(requested) || (id + "_" + version()).equalsIgnoreCase(requested);
+    }
+
+    ResourcePackDataInfoPacket dataInfo(List<String> requested) {
+        if (requested.size() != 1 || !matches(requested.getFirst()))
+            throw new IllegalArgumentException("Expected the advertised item resource pack");
+        return new ResourcePackDataInfoPacket(requested.getFirst(), CHUNK_SIZE, chunkCount(), size(), sha256());
+    }
+
     public int size() { return bytes.length; }
     public int chunkCount() { return (bytes.length + CHUNK_SIZE - 1) / CHUNK_SIZE; }
     public String sha256() { return sha256; }

@@ -29,6 +29,8 @@ import com.jaiden.steorra.core.gameplay.BuildingStorage;
 import com.jaiden.steorra.core.gameplay.MobManager;
 import com.jaiden.steorra.core.gameplay.SplashPotion;
 import com.jaiden.steorra.core.network.NetworkPolicy;
+import com.jaiden.steorra.core.network.NetworkTraffic;
+import com.jaiden.steorra.core.network.bedrock.BedrockSessionEvent.Stage;
 import com.jaiden.steorra.core.network.bedrock.BedrockPlayerMovement.Posture;
 import com.jaiden.steorra.core.network.bedrock.auth.BedrockAuthService;
 import com.jaiden.steorra.core.network.bedrock.auth.BedrockIdentity;
@@ -68,7 +70,6 @@ import com.jaiden.steorra.core.network.bedrock.packet.RequestNetworkSettingsPack
 import com.jaiden.steorra.core.network.bedrock.packet.ResourcePackChunkDataPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.ResourcePackChunkRequestPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.ResourcePackClientResponsePacket;
-import com.jaiden.steorra.core.network.bedrock.packet.ResourcePackDataInfoPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.ResourcePackStackPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.ResourcePacksInfoPacket;
 import com.jaiden.steorra.core.network.bedrock.packet.RespawnPacket;
@@ -126,7 +127,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private static final BedrockAuthService AUTH_SERVICE = new BedrockAuthService();
     private static final Set<String> PLAYER_COMMANDS = Set.of("steorra.command.help", "steorra.command.list",
             "steorra.command.tps", "steorra.command.uptime", "steorra.command.version",
-            "steorra.command.spawn", "steorra.command.status");
+            "steorra.command.spawn", "steorra.command.status", "steorra.command.ping");
 
     public enum State {
         AWAITING_NETWORK_SETTINGS,
@@ -146,10 +147,17 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private final NetworkPolicy.Bucket inboundBytes = new NetworkPolicy.Bucket(16 * 1024 * 1024, 2);
     private final NetworkPolicy.Bucket decodedBytes = new NetworkPolicy.Bucket(32 * 1024 * 1024, 2);
     private final NetworkPolicy.Bucket settingsRequests = new NetworkPolicy.Bucket(4, 2);
+    private final NetworkPolicy.Bucket chatMessages = new NetworkPolicy.Bucket(6, 4);
+    private final NetworkPolicy.Bucket commands = new NetworkPolicy.Bucket(5, 2);
     private final NetworkPolicy.Bucket diagnostics = new NetworkPolicy.Bucket(5, 10);
     private final NetworkPolicy.Bucket packRequests = new NetworkPolicy.Bucket(32, 1);
     private long joinStarted = System.nanoTime();
-    private boolean ownsAdmission;
+    private NetworkPolicy.Admission admission;
+    private final NetworkTraffic traffic = new NetworkTraffic();
+    private final CompletableFuture<Void> closed = new CompletableFuture<>();
+    private boolean closing;
+    private boolean packRequested;
+    private int lastPosition;
     final BedrockTransport transport;
     private EventBus eventBus;
     private final BedrockSidebar sidebar = new BedrockSidebar();
@@ -222,6 +230,9 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
     public void handleBatch(byte[] batchPayload) {
         if (disconnecting || transport.isClosed()) return;
+        long receivedAt = System.nanoTime();
+        traffic.receive(batchPayload.length, receivedAt);
+        policy.traffic.receive(batchPayload.length, receivedAt);
         if (batchPayload.length == 0 || batchPayload.length > MAX_PACKET_SIZE
                 || !inboundBytes.take(batchPayload.length, System.nanoTime()))
             throw new IllegalArgumentException("Inbound batch limit");
@@ -272,7 +283,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         ByteBuf buffer = Unpooled.wrappedBuffer(payload);
         try {
             int packetCount = 0;
-            while (!disconnecting && buffer.isReadable()) {
+            while (!disconnecting && !transport.isClosed() && buffer.isReadable()) {
                 if (++packetCount > MAX_PACKETS_PER_BATCH) {
                     throw new IllegalArgumentException("Too many packets in one Bedrock batch");
                 }
@@ -475,6 +486,10 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         int clientProtocol = packet.protocolVersion();
         System.out.println("[Bedrock] RequestNetworkSettings protocol=" + clientProtocol);
         if (!acceptProtocol(clientProtocol)) return;
+        if (!policy.attach(this)) {
+            transport.close("Server stopping");
+            return;
+        }
 
         NetworkSettingsPacket settings = new NetworkSettingsPacket(
                 BedrockProtocol.COMPRESSION_THRESHOLD,
@@ -491,7 +506,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private boolean acceptProtocol(int protocol) {
-        if (protocol == BedrockProtocol.PROTOCOL_VERSION) return true;
+        if (BedrockProtocol.supports(protocol)) return true;
         int status = protocol < BedrockProtocol.PROTOCOL_VERSION
                 ? PlayStatusPacket.LOGIN_FAILED_CLIENT_OLD : PlayStatusPacket.LOGIN_FAILED_SERVER_OLD;
         sendPacket(new PlayStatusPacket(status), compressionEnabled);
@@ -545,7 +560,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private void finishAuthentication(BedrockIdentity authenticatedIdentity, SecretKey secretKey, String handshakeJwt) {
-        if (transport.isClosed() || state != State.AUTHENTICATING) {
+        if (disconnecting || transport.isClosed() || state != State.AUTHENTICATING) {
             return;
         }
 
@@ -557,7 +572,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private void finishTransportAuthentication(BedrockIdentity authenticatedIdentity) {
-        if (transport.isClosed() || state != State.AUTHENTICATING) return;
+        if (disconnecting || transport.isClosed() || state != State.AUTHENTICATING) return;
         try {
             transport.bindLoginIdentity(authenticatedIdentity.identityPublicKey());
         } catch (IllegalArgumentException exception) {
@@ -606,6 +621,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             return;
         }
         state = State.RESOURCE_PACKS;
+        publish(Stage.PACKS, 0);
         sendPacket(new PlayStatusPacket(PlayStatusPacket.LOGIN_SUCCESS), true);
         var server = Server.getInstance();
         var pack = server == null ? null : server.getNativeItemPack();
@@ -623,14 +639,19 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         System.out.println("[Bedrock] ResourcePackClientResponse status=" + packet.status() +
                 " type=" + packet.responseType() + " packs=" + packet.packIds().size());
         switch (packet.status()) {
-            case REFUSED -> transport.close("client refused resource packs");
+            case REFUSED -> {
+                policy.refusedPack();
+                disconnecting = true;
+                transport.close("client refused resource packs");
+            }
             case SEND_PACKS -> {
-                var pack = Server.getInstance().getNativeItemPack();
+                if (resourcePackStackSent) throw new IllegalArgumentException("Pack request after stack");
+                var server = Server.getInstance();
+                var pack = server == null ? null : server.getNativeItemPack();
                 if (pack != null) {
-                    if (packet.packIds().stream().noneMatch(id -> id.startsWith(pack.id().toString())))
-                        throw new IllegalArgumentException("Client requested an unknown resource pack");
-                    sendPacket(new ResourcePackDataInfoPacket(packet.packIds().getFirst(), NativeItemPack.CHUNK_SIZE,
-                            pack.chunkCount(), pack.size(), pack.sha256()), true);
+                    sendPacket(pack.dataInfo(packet.packIds()), true);
+                    if (!packRequested) policy.requestedPack();
+                    packRequested = true;
                     return;
                 }
                 if (!packet.packIds().isEmpty())
@@ -642,7 +663,9 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 if (!resourcePackStackSent) {
                     throw new IllegalArgumentException("Client completed resource packs before receiving ResourcePackStack");
                 }
-                admit(policy.enter(identity, System.nanoTime()));
+                policy.completedPacks();
+                admission = policy.reserve(identity, System.nanoTime());
+                admit(admission.decision());
             }
         }
     }
@@ -650,16 +673,26 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private void handleResourcePackChunkRequest(ResourcePackChunkRequestPacket request) {
         var server = Server.getInstance();
         var pack = server == null ? null : server.getNativeItemPack();
-        if (!packRequests.take(1, System.nanoTime()) || state != State.RESOURCE_PACKS || pack == null
-                || !request.packId().startsWith(pack.id().toString())
+        if (!packRequested || resourcePackStackSent || !packRequests.take(1, System.nanoTime())
+                || state != State.RESOURCE_PACKS || pack == null
+                || !pack.matches(request.packId())
                 || request.chunk() < 0 || request.chunk() >= pack.chunkCount())
             throw new IllegalArgumentException("Invalid item resource pack chunk request");
+        var bytes = pack.chunk(request.chunk());
         sendPacket(new ResourcePackChunkDataPacket(request.packId(), request.chunk(),
-                (long) request.chunk() * NativeItemPack.CHUNK_SIZE, pack.chunk(request.chunk())), true);
+                (long) request.chunk() * NativeItemPack.CHUNK_SIZE, bytes), true);
+        policy.sentPackChunk(bytes.length);
     }
 
     public String gameplaySummary() {
         return gameplayMetrics.summary(System.nanoTime());
+    }
+
+    public NetworkTraffic.Snapshot traffic() { return traffic.snapshot(System.nanoTime()); }
+
+    private void publish(Stage stage, int position) {
+        if (eventBus != null && identity != null)
+            eventBus.call(new BedrockSessionEvent(identity.identity(), transport.transportName(), stage, position));
     }
 
     public String connectionMetrics() {
@@ -688,7 +721,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         if (state == State.PLAY || disconnecting || transport.isClosed()) return;
         long now = System.nanoTime();
         try {
-            if (state == State.QUEUED) admit(policy.poll(identity.identity(), now));
+            if (state == State.QUEUED) admit(admission.poll(now));
             else if (now - joinStarted >= 45_000_000_000L) transport.close("join timed out");
         } catch (RuntimeException failure) {
             transport.close("login failed");
@@ -698,27 +731,29 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     private void admit(NetworkPolicy.Decision result) {
         switch (result) {
             case WAIT -> {
-                ownsAdmission = true;
                 state = State.QUEUED;
+                int position = admission.position();
+                if (position != lastPosition && position > 0) {
+                    lastPosition = position;
+                    publish(Stage.QUEUED, position);
+                }
             }
             case ACCEPT -> {
-                ownsAdmission = true;
                 String denial = policy.access().denial(identity);
                 if (denial != null) {
                     disconnect(denial);
                     return;
                 }
                 joinStarted = System.nanoTime();
+                publish(Stage.ADMITTED, 0);
                 beginStartGame();
             }
             case FULL -> disconnect("Server and login queue are full.");
             case DUPLICATE -> disconnect("Already connected or queued.");
             case DENIED -> {
-                ownsAdmission = false;
                 disconnect(java.util.Objects.requireNonNullElse(policy.access().denial(identity), "Please reconnect."));
             }
             case EXPIRED -> {
-                ownsAdmission = false;
                 disconnect("Login queue expired. Please reconnect.");
             }
         }
@@ -820,8 +855,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
 
         sendPacket(new SetTimePacket(dayTime), true);
         chunks.syncWeather();
-        sendPacket(new SetCommandsEnabledPacket(true), true);
-        sendPacket(new SetDifficultyPacket(startGame.settings().difficulty()), true);
+        sendBatch(BedrockBatch.encodeGroup(List.of(new SetCommandsEnabledPacket(true),
+                new SetDifficultyPacket(startGame.settings().difficulty()))));
     }
 
     void syncWorldTime() {
@@ -865,6 +900,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
         if (player.initialized()) return;
         player.markInitialized();
+        publish(Stage.PLAYING, 0);
         System.out.println("[Bedrock] Local player initialized: " + player.username());
         if (blockRuntimeIds != null) inventory.sendCatalogues();
         survival.restoreEffects();
@@ -941,19 +977,22 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     void handleText(TextPacket packet) {
         if (packet.type() != TextPacket.Type.CHAT || state != State.PLAY || player == null
                 || !player.initialized() || playerTracker == null) return;
+        if (packet.message().length() > 1024) return;
         String message = packet.message().strip();
         if (message.startsWith("/")) {
             handleCommand(message);
             return;
         }
-        if (!message.isEmpty() && message.codePoints().noneMatch(Character::isISOControl)) {
+        if (!message.isEmpty() && message.codePointCount(0, message.length()) <= 256
+                && message.codePoints().noneMatch(Character::isISOControl) && chatMessages.take(1, System.nanoTime())) {
             if (eventBus != null) {
                 var event = new PlayerChatEvent(player, message);
                 eventBus.call(event);
                 if (event.isCancelled()) return;
                 message = event.message();
             }
-            playerTracker.chat(this, message);
+            if (message.codePointCount(0, message.length()) <= 256 && message.codePoints().noneMatch(Character::isISOControl))
+                playerTracker.chat(this, message);
         }
     }
 
@@ -1158,7 +1197,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     void handleCommand(String text, boolean silent) {
         var server = Server.getInstance();
         if (server == null || state != State.PLAY || player == null || !player.initialized()
-                || text.isBlank() || text.length() > 1000 || text.codePoints().anyMatch(Character::isISOControl)) return;
+                || text.isBlank() || text.length() > 1000 || text.codePoints().anyMatch(Character::isISOControl)
+                || !commands.take(1, System.nanoTime())) return;
         server.getScheduler().runSyncTask(new SyncTask() {
             @Override public void run() {
                 if (transport.isClosed()) return;
@@ -1203,7 +1243,27 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         transport.execute(() -> chunks.sendBlockBreakProgressIfVisible(progress));
     }
 
+    public CompletableFuture<Void> shutdown() {
+        try {
+            transport.execute(() -> {
+                if (closing || transport.isClosed()) return;
+                try {
+                    if (!disconnecting && compressionEnabled)
+                        sendPacket(new DisconnectPacket("Server stopping"), true);
+                } finally {
+                    disconnecting = true;
+                    transport.close("Server stopping");
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return closed;
+    }
+
     public void close() {
+        if (closing) return;
+        closing = true;
         try {
             if (player != null && !player.initialized() && !player.closed()) {
                 System.out.println("[Bedrock] Join ended before local player initialization (state=" + state
@@ -1213,10 +1273,13 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
             }
             closePlayer();
         } finally {
-            if (ownsAdmission) {
-                ownsAdmission = false;
-                policy.leave(identity.identity());
+            if (admission != null) {
+                admission.release();
+                admission = null;
             }
+            policy.detach(this);
+            closed.complete(null);
+            publish(Stage.CLOSED, 0);
         }
     }
 
@@ -1510,7 +1573,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 : new ResourcePackStackPacket(true,
                         List.of(new ResourcePackStackPacket.Entry(pack.id().toString(), pack.version(), "")),
                         BedrockProtocol.MINECRAFT_VERSION, false, false), true);
-        System.out.println("[Bedrock] Sent empty ResourcePackStack");
+        System.out.println("[Bedrock] Sent ResourcePackStack");
     }
 
     public void sendPacket(BedrockPacket packet, boolean compressed) {
@@ -1526,6 +1589,9 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
         }
 
         transport.sendBatch(transportBody);
+        long now = System.nanoTime();
+        traffic.send(transportBody.length, now);
+        policy.traffic.send(transportBody.length, now);
     }
 
     void advanceLocationEpoch() {

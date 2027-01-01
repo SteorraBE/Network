@@ -143,7 +143,10 @@ final class SessionMovement {
         if (session.player == null || session.currentWorld == null) {
             throw new IllegalStateException("PlayerAuthInput arrived before player creation");
         }
-        if (session.pendingWorldChange != null) return;
+        if (session.pendingWorldChange != null || !session.player.alive()) {
+            rejectActions(packet);
+            return;
+        }
         int ticks = playerAuthInputSeen ? ticksBetween(packet.inputTick(), lastPlayerInputTick) : 1;
         lastPlayerInputTick = packet.inputTick();
         if (!playerAuthInputSeen) {
@@ -152,8 +155,10 @@ final class SessionMovement {
                     + " (inputMode=" + packet.inputMode() + ", playMode=" + packet.playMode() + ")");
         }
 
-        if (!session.player.alive()) return;
-        if (awaitingTeleport && !acknowledgesTeleport(packet)) return;
+        if (awaitingTeleport && !acknowledgesTeleport(packet)) {
+            rejectActions(packet);
+            return;
+        }
         session.client.latencyMonitor.input(System.nanoTime());
         if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_STOP_FLYING)) session.client.flight(false);
         else if (packet.hasInputFlag(PlayerAuthInputPacket.FLAG_START_FLYING)) session.client.flight(true);
@@ -166,6 +171,7 @@ final class SessionMovement {
             return;
         }
         if (BedrockPlayerMovement.belowVoidLimit(session.currentWorld, packet.positionY())) {
+            rejectActions(packet);
             if (session.player.takesSurvivalDamage()) {
                 session.combat.damagePlayer(SteorraPlayer.MAX_HEALTH, " fell out of the world.",
                         packet.inputTick(), DamageKind.VOID, null);
@@ -218,13 +224,10 @@ final class SessionMovement {
         }
 
         Posture nextPosture = BedrockPlayerMovement.posture(session.currentWorld, packet, posture);
-        if (BedrockPlayerMovement.blocked(session.player, packet, nextPosture, ticks)) {
+        if (BedrockPlayerMovement.blocked(session.player, packet, nextPosture)) {
             sendMovementCorrection(packet);
             return;
         }
-        if (packet.stackRequest() != null) session.stacks.handle(java.util.List.of(packet.stackRequest()));
-        session.building.handleItemUse(packet.itemUse(), packet.yaw(), packet.pitch(), nextPosture == Posture.CROUCHING);
-
         int previousChunkX = session.player.chunkX();
         int previousChunkZ = session.player.chunkZ();
         float previousY = session.player.y();
@@ -247,6 +250,9 @@ final class SessionMovement {
                 return;
             }
         }
+        if (packet.stackRequest() != null) session.stacks.handle(java.util.List.of(packet.stackRequest()));
+        session.building.handleItemUse(packet.itemUse(), packet.yaw(), packet.pitch(), nextPosture == Posture.CROUCHING);
+
         movementBudget.consume(packet.positionX() - session.player.x(), packet.positionY() - session.player.y(),
                 packet.positionZ() - session.player.z());
         lastPlayerAuthInput = packet;
@@ -327,7 +333,15 @@ final class SessionMovement {
         return Long.compareUnsigned(gap, 20) > 0 ? 20 : (int) gap;
     }
 
+    private void rejectActions(PlayerAuthInputPacket input) {
+        if (input.stackRequest() == null && input.itemUse() == null) return;
+        if (input.stackRequest() != null) session.stacks.reject(input.stackRequest());
+        if (input.itemUse() != null && session.buildingReady()) session.building.correctItemUse(input.itemUse());
+        session.inventory.correctStackRequest();
+    }
+
     private void sendMovementCorrection(PlayerAuthInputPacket input) {
+        rejectActions(input);
         long now = System.nanoTime();
         if (lastCorrectionNanos != 0 && now - lastCorrectionNanos < CORRECTION_INTERVAL) return;
         lastCorrectionNanos = now;

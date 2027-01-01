@@ -290,17 +290,17 @@ final class SessionTracking {
             Server server = Server.getInstance();
             long tick = server == null ? 0 : server.getTickCount();
             if (changed != null) {
-                var moves = new ArrayList<BedrockPacket>(Math.min(16, changed.length));
+                var moves = new ArrayList<BedrockPacket>(Math.min(BedrockBatch.GROUP_LIMIT, changed.length));
                 for (var peer : changed) {
                     var snapshot = session.playerTracker.snapshotOf(peer);
                     if (snapshot != null && snapshot.world() == session.currentWorld)
                         playerView.move(snapshot, tick, moves::add);
-                    if (moves.size() == 16) {
-                        session.sendBatch(BedrockBatch.encodeMoves(moves));
+                    if (moves.size() == BedrockBatch.GROUP_LIMIT) {
+                        session.sendBatch(BedrockBatch.encodeGroup(moves));
                         moves.clear();
                     }
                 }
-                if (!moves.isEmpty()) session.sendBatch(BedrockBatch.encodeMoves(moves));
+                if (!moves.isEmpty()) session.sendBatch(BedrockBatch.encodeGroup(moves));
                 return;
             }
             playerView.refresh(session.playerTracker.snapshot(), session.player.entityRuntimeId(), session.currentWorld, session.chunks.chunkView,

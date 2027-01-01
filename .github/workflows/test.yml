@@ -64,10 +64,10 @@ jobs:
           cache-dependency-path: SteorraBE/steorra/pom.xml
       - name: Run tests on Linux
         if: runner.os == 'Linux'
-        run: sh mvnw -B -ntp -f steorra/pom.xml clean test
+        run: sh mvnw -B -ntp -f steorra/pom.xml "-Dsteorra.soak=${{ github.event_name == 'workflow_dispatch' }}" "-Dsteorra.load=${{ github.event_name == 'workflow_dispatch' }}" clean test
       - name: Run tests on Windows
         if: runner.os == 'Windows'
-        run: .\mvnw.cmd -B -ntp -f steorra/pom.xml clean test
+        run: .\mvnw.cmd -B -ntp -f steorra/pom.xml "-Dsteorra.soak=${{ github.event_name == 'workflow_dispatch' }}" "-Dsteorra.load=${{ github.event_name == 'workflow_dispatch' }}" clean test
       - name: Verify Network tests ran
         shell: pwsh
         run: |
