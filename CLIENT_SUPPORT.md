@@ -8,11 +8,13 @@ Steorra targets Minecraft Bedrock **1.26.70**, protocol **2259**. No physical cl
 | Android | 1.26.70 | Pending | 0/20 | 0/20 |
 | iOS | 1.26.70 | Pending | 0/20 | 0/20 |
 
-RakNet uses UDP 19132 by default. A bind failure stops startup. NetherNet is optional and enabled by default. Its signaling TCP port defaults to the RakNet port number and WebRTC uses UDP 19133. Check the startup summary and the `nethernet` settings (`enabled`, `signaling-port`, `webrtc-port`, `advertised-address`) before testing. An unavailable NetherNet listener leaves RakNet running. Confirm which transport actually handled each join.
+RakNet uses UDP 19132 by default. A bind failure stops startup. NetherNet requires the optional provider and is disabled by default. Its signaling TCP port defaults to the RakNet port number and WebRTC uses UDP 19133. Check the startup summary and the `nethernet` settings (`enabled`, `signaling-port`, `webrtc-port`, `advertised-address`) before testing. An unavailable NetherNet listener leaves RakNet running. Confirm which transport actually handled each join.
 
 ## Automated checks
 
-From a sibling SteorraBE checkout with Java 21, run `sh mvnw -B -ntp -f steorra/pom.xml clean test` or `.\mvnw.cmd -B -ntp -f steorra/pom.xml clean test` on Windows.
+Run `mvn clean install -Dsteorra.soak=true` in Network. Test the optional provider
+with `mvn -f nethernet/pom.xml clean test -Dsteorra.soak=true`. Run the server
+checks separately from a SteorraBE checkout.
 
 | Client protocol | Expected result at network settings and login |
 | --- | --- |
@@ -20,13 +22,12 @@ From a sibling SteorraBE checkout with Java 21, run `sh mvnw -B -ntp -f steorra/
 | 2259 | Continue to the next login step |
 | Newer than 2259, tested with 2260 | PlayStatus 2, outdated server, then close |
 
-[SessionCompatibilityTest](tests/bedrock/SessionCompatibilityTest.java) checks version rejection, resource pack identifiers and raw DEFLATE framing including the 16 MiB decoded limit. [AdmissionQueueTest](tests/AdmissionQueueTest.java) checks contention, expiry, FIFO order and stale disconnects. These tests do not count as physical joins.
+[SessionCompatibilityTest](https://github.com/SteorraBE/SteorraBE/blob/rewrite/v2/steorra/src/test/java/com/jaiden/steorra/core/network/bedrock/SessionCompatibilityTest.java) checks version rejection, resource pack identifiers and raw DEFLATE framing including the 16 MiB decoded limit. [AdmissionQueueTest](src/test/java/com/jaiden/steorra/core/network/AdmissionQueueTest.java) checks contention, expiry, FIFO order and stale disconnects. These tests do not count as physical joins.
 
 ### Extended run
 
-The local Windows run on 2026-12-30 passed all 188 tests, including 158 Network tests, with no skips. SteorraBE 1.2.3-dev.0 and Network included local changes based on `046805e` and `d094859` respectively. The run completed 20 simulated play reconnects and 20 additional UDP connection cycles. Linux verification is pending.
-
-Run **Network tests** manually in GitHub Actions to include the extended cases on Windows and Linux. Push and pull request runs use the shorter suite. To reproduce the extended run locally from SteorraBE, use the command for your platform.
+The extended server checks exercise signed local identities, repeated joins
+and concurrent sessions. From SteorraBE run the command for your platform.
 
 ```powershell
 .\mvnw.cmd -B -ntp -f steorra/pom.xml "-Dsteorra.soak=true" "-Dsteorra.load=true" clean test
@@ -38,26 +39,47 @@ sh mvnw -B -ntp -f steorra/pom.xml -Dsteorra.soak=true -Dsteorra.load=true clean
 
 | Test | Coverage | Boundary |
 | --- | --- | --- |
-| [RakNetLoopbackTest](tests/RakNetLoopbackTest.java) | Two UDP sockets sharing one address, request ordering, timeout, retry after a lost ACK, explicit NACK, network settings, ping and 20 repeated connections | Ends before account login |
-| [NetherNetDiscoveryTest](tests/nethernet/NetherNetDiscoveryTest.java) | Local HTTP discovery, server and world names, protocol, live counts, shutdown and same-port restart | Requires the native runtime. No authenticated WebRTC gameplay |
-| [NetherNetLifecycleTest](tests/nethernet/NetherNetLifecycleTest.java) | Maintenance cancellation on channel inactivity and handler removal | Embedded Netty channel |
-| [TransportAuthenticationTest](tests/bedrock/TransportAuthenticationTest.java) | Signed test identities, both authentication paths, failed proof and identity binding | Local test credentials |
-| [ServerSessionTest](tests/bedrock/ServerSessionTest.java) | Isolated server, 60 idle seconds, pack bytes, cached response, refusal, interrupted request, plugin cancellation, duplicate, queue expiry and promotion, updated access rules, terrain backpressure, movement, chat and 20 reconnects | In-memory transport with a signed fixture. Checks online players, tracked players and retained chunks after disconnect |
+| [RakNetLoopbackTest](src/test/java/com/jaiden/steorra/core/network/RakNetLoopbackTest.java) | Two UDP sockets sharing one address, request ordering, timeout, retry after a lost ACK, explicit NACK, network settings, ping and 20 repeated connections | Ends before account login |
+| [NetherNetDiscoveryTest](nethernet/src/test/java/com/jaiden/steorra/core/network/nethernet/NetherNetDiscoveryTest.java) | Local HTTP discovery, server and world names, protocol, live counts, shutdown and same-port restart | Requires the native runtime. No authenticated WebRTC gameplay |
+| [NetherNetLifecycleTest](nethernet/src/test/java/com/jaiden/steorra/core/network/nethernet/NetherNetLifecycleTest.java) | Maintenance cancellation on channel inactivity and handler removal | Embedded Netty channel |
+| [TransportAuthenticationTest](src/test/java/com/jaiden/steorra/core/network/bedrock/TransportAuthenticationTest.java) | Signed test identities, both authentication paths, failed proof and identity binding | Local test credentials |
+| [ServerSessionTest](https://github.com/SteorraBE/SteorraBE/blob/rewrite/v2/steorra/src/test/java/com/jaiden/steorra/core/network/bedrock/ServerSessionTest.java) | Isolated server, 60 idle seconds, pack bytes, cached response, refusal, interrupted request, plugin cancellation, duplicate, queue expiry and promotion, updated access rules, terrain backpressure, movement, chat and 20 reconnects | In-memory transport with a signed fixture. Checks online players, tracked players and retained chunks after disconnect |
 
 The current server ticks while empty. The idle check measures tick progress before joining. A physical run must also check movement and timing from the player's perspective. Keep UDP connection counts and simulated play counts separate from the platform table.
 
-### Concurrent session results
+### Local rewrite checks
 
-Windows with OpenJDK 21.0.13.1, a fresh flat world and signed local identities. The load test adds players sequentially, keeping existing players online. At each tier it runs five concurrent rounds. One sample starts with movement input and ends when the same session observes its chat echo. The checks require correct movement, a response from every player, the expected online count, no queue and full cleanup after the last tier.
+Windows, Temurin 21.0.13.1, fresh flat world and local signed credentials.
+The server test kept earlier players connected while adding each tier. Each
+sample spans movement input through receipt of a chat echo, over an in-memory
+transport. These are short bursts from one run. They do not predict internet
+latency or sustained player capacity.
 
-| Players | Samples | Actions/s | Median | 95th percentile | Received | Sent | Used heap |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | 50 | 4,335 | 0.93 ms | 3.66 ms | 6,350 B | 36,911 B | 59 MiB |
-| 25 | 125 | 5,754 | 0.88 ms | 4.68 ms | 16,075 B | 225,353 B | 70 MiB |
-| 50 | 250 | 5,198 | 0.98 ms | 7.31 ms | 32,200 B | 877,643 B | 24 MiB |
-| 100 | 500 | 4,021 | 0.89 ms | 13.31 ms | 64,950 B | 3,606,811 B | 195 MiB |
+| Sessions | Samples | Actions/s | Median | 95th percentile |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 50 | 3,048 | 1.38 ms | 4.79 ms |
+| 25 | 125 | 6,722 | 0.82 ms | 4.61 ms |
+| 50 | 250 | 4,882 | 1.05 ms | 11.04 ms |
+| 100 | 500 | 4,043 | 0.85 ms | 12.85 ms |
 
-These are short in-memory bursts from one run. Throughput counts complete movement and echo pairs per elapsed second. Traffic includes unrelated Bedrock batches in the same window. Heap is sampled at the end of each tier and varies with garbage collection. The figures cannot predict internet ping or sustained player capacity.
+### Frame allocation
+
+A 1,200-byte payload previously incurred two array copies during construction
+and one accessor call combined. With escape analysis disabled, that operation
+allocated 2,488 bytes at `7a1ea6d` and 56 bytes in the rewrite. The package-private
+frame now takes ownership of the transport's array. This isolates one operation
+and excludes the original payload allocation, socket I/O, framing and encryption.
+
+Reproduce from a full checkout after `mvn clean package` with HotSpot 21.
+On Windows use a semicolon as the Java classpath separator.
+
+```sh
+mkdir -p target/baseline
+git show 7a1ea6d:raknet/RakNetFrame.java > target/baseline/RakNetFrame.java
+javac -d target/baseline -cp target/classes target/baseline/RakNetFrame.java tools/FrameMeasurement.java
+java -XX:-DoEscapeAnalysis -cp target/baseline:target/classes com.jaiden.steorra.core.network.raknet.FrameMeasurement
+java -XX:-DoEscapeAnalysis -cp target/classes:target/baseline com.jaiden.steorra.core.network.raknet.FrameMeasurement
+```
 
 ### Transport coverage
 

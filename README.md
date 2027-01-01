@@ -1,94 +1,115 @@
-# SteorraBE Network
+# Steorra Network 2.0
 
-Java 21 networking sources for the Steorra Bedrock server. This repository contains the `com.jaiden.steorra.core.network` package.
+Java 21 networking for Minecraft Bedrock **1.26.70**, protocol **2259**.
+The main artifact contains RakNet, the session engine, authentication, encryption,
+compression and Bedrock codecs. It has no dependency on SteorraBE, Cloudburst or
+native WebRTC libraries. [Client verification](CLIENT_SUPPORT.md) tracks the
+remaining device tests.
 
-See the [client support matrix](CLIENT_SUPPORT.md) for the protocol target, transport settings and qualification procedure.
+## Build
 
-| Location | Responsibility |
-| --- | --- |
-| `nethernet/` | NetherNet server and session handling |
-| `raknet/` | RakNet framing, reliability and sessions |
-| `RakNetServer.java` and `RakNetPacketHandler.java` | RakNet server and packet dispatch |
-| `bedrock/` | Bedrock sessions, protocol versions, compression and game interactions |
-| `bedrock/packet/` | Bedrock packet readers and writers |
-| `bedrock/auth/` and `bedrock/crypto/` | Login authentication and encrypted transport |
-| `bedrock/registry/` and `bedrock/world/` | Runtime block IDs and world encoding |
-| `NetworkPolicy.java` | Connection and packet limits |
-
-## Bedrock sessions
-
-[BedrockSession](bedrock/BedrockSession.java) owns login, packet dispatch, world transfers and connection lifecycle. Each connection has its own gameplay handlers in `bedrock/`. Keep mutable gameplay state on the handler that uses it. Schedule work from other threads through the session transport.
-
-### Connection limits
-
-RakNet and NetherNet share 1,024 application sessions. Up to 128 can be waiting for login and resource packs, including up to 32 simultaneous authentication jobs. RakNet handshakes and NetherNet channel activation each have a 10-second deadline.
-
-RakNet reserves up to 16 MiB per session and 64 MiB across sessions for ordered frames and incomplete messages. The global budget includes estimated metadata and temporary reassembly space. Incoming split messages require 2 to 2,048 nonempty parts. These limits cover application buffering, not the full JVM or transport memory footprint.
-
-### Chat and command limits
-
-A session can send a burst of six chat messages, with the allowance replenished over four seconds. Chat is capped at 256 Unicode code points. Slash commands and command packets share a separate allowance of five commands per two seconds. Excess messages and commands are dropped before plugin dispatch.
-
-### Diagnostics
-
-| Command | Permission | Output |
-| --- | --- | --- |
-| `/ping` | `steorra.command.ping` (players by default) | Your transport RTT, recent Bedrock echo, peak input gap and missed probes |
-| `/network` | `steorra.command.network` (operators by default) | Negotiated connections, occupied slots, queue size, traffic and generated pack activity |
-| `/network <player>` | `steorra.command.network` | An online player's connection and traffic, or their current queue position, elapsed wait and time remaining |
-
-Traffic is measured at the Bedrock batch boundary, after compression and encryption on send and before decoding on receive. Rates cover the last complete second. Totals start with the session or server. Transport headers, retransmissions and discovery traffic are excluded. Packet delivery is measured separately by the transport. A pack negotiation may complete using cached content.
-
-Register a listener for [BedrockSessionEvent](bedrock/BedrockSessionEvent.java) on the server event bus. It reports the authenticated UUID, transport, stage and queue position. The stages are `PACKS`, `QUEUED`, `ADMITTED`, `PLAYING` and `CLOSED`. Queue positions start at one and are reported on change. Other stages use zero. Each connection can end at any stage. A duplicate login can close while the original player stays online.
-
-These events are observational. Use `PlayerLoginEvent` for login denial. Callbacks run synchronously on the session thread and can overlap across players. Schedule world mutations on the server thread. Keep authentication material and addresses out of logs.
-
-At shutdown Steorra stops accepting new sessions and allows up to two seconds for disconnect processing before it closes the transports. Deploy the matching SteorraBE command registration and shutdown hooks with this Network revision.
-
-### Session handlers
-
-| Handler | Responsibility |
-| --- | --- |
-| SessionChunks | Chunk streaming, time, weather and block updates |
-| SessionTracking | Nearby players, mobs, drops and projectiles |
-| SessionMovement | Input, movement corrections and teleport acknowledgements |
-| SessionBuilding | Block interaction, placement and item use |
-| SessionInventory | Hotbar, crafting, transactions and containers |
-| SessionForms | Plugin screens, sign edits and workstations |
-| SessionCombat | Attacks, damage, knockback and death |
-| SessionProjectiles | Fishing, bows, throws and splash potions |
-| SessionHazards | Portals, fire, drowning and contact damage |
-| SessionSurvival | Food, hunger, status effects and vitals |
-
-## Building
-
-Steorra compiles these sources directly alongside its server API and gameplay code. Keep the `Network` and `SteorraBE` checkouts in the same parent directory.
-
-With JDK 21 installed, run these commands from the Network checkout.
+Use Maven 3.9 and JDK 21 in this checkout. No server sources are required.
 
 ```sh
-cd ../SteorraBE
-sh mvnw package
+mvn test
+mvn clean package
+mvn clean install -Dsteorra.soak=true
 ```
 
-On Windows, use `mvnw.cmd package` for the Maven step. The server build runs the Network tests in `tests/` and excludes them from the server JAR.
+The last command also exercises repeated UDP reconnects and installs the library
+and test fixtures locally. Maven Central supplies the default dependencies.
+The production JAR is `target/steorra-network-2.0.0-SNAPSHOT.jar`.
 
-## Automated tests
+```xml
+<dependency>
+    <groupId>com.jaiden.steorra</groupId>
+    <artifactId>steorra-network</artifactId>
+    <version>2.0.0-SNAPSHOT</version>
+</dependency>
+```
 
-The [Network tests workflow](https://github.com/SteorraBE/Network/actions/workflows/test.yml) runs on every branch push and on pull requests targeting `main`. Linux and Windows runners use Java 21 to run the server test suite against the proposed Network changes. Each successful run reports how many Network tests ran. Maven test reports are available as artifacts even when tests fail.
+For [SteorraBE](https://github.com/SteorraBE/SteorraBE), install Network first,
+then run `sh mvnw clean package` or `mvnw.cmd clean package` in SteorraBE.
+Its test scope also uses the attached tests JAR for signed local login fixtures.
+The checkouts can live anywhere. Reinstall when changing the library. CI installs
+the exact commit recorded in the server's `.github/network.sha`. Before publishing
+a release, replace the snapshot with an immutable version in both projects and
+set the server's `network.version` property. Publish both JARs and the POM.
 
-Automatic runs use SteorraBE's `main` branch. To test paired changes, choose **Actions → Network tests → Run workflow** and enter the SteorraBE branch, tag or commit.
+## Host API
 
-## Code quality
+Use the `com.jaiden.steorra.core.network` package and its `bedrock` and
+`bedrock.packet` subpackages. Supply a `NetworkHost` factory and share one
+`NetworkPolicy` across listeners. This example shows the boundary for a host
+that implements its own session.
 
-[Network Qodana](https://github.com/SteorraBE/Network/actions/workflows/qodana.yml) scans pushes and pull requests to `main`. It reports findings as GitHub annotations and uploads the analysis report. Manual runs accept a SteorraBE branch, tag or commit.
+```java
+NetworkHost host = GameSession::new;
+NetworkPolicy limits = new NetworkPolicy(Map.of("max-players", 100), host);
+try (RakNetServer udp = new RakNetServer(19132, limits)) {
+    try {
+        waitForServerShutdown();
+    } finally {
+        limits.drain();
+    }
+}
+```
 
-The workflow resolves dependencies from the server POM and generates a temporary IntelliJ project. It maps the repository root and `tests/` to the Network package so annotations point to the original files. Server sources provide type information while findings stay scoped to Network.
+`GameSession` extends `ProtocolSession` and takes `(BedrockTransport, NetworkPolicy)`.
+The [server adapter](https://github.com/SteorraBE/SteorraBE/blob/rewrite/v2/steorra/src/main/java/com/jaiden/steorra/core/network/bedrock/BedrockSession.java)
+is a working implementation. Keep callbacks short and nonblocking.
 
-## Contributing
+| Callback or operation | Contract |
+| --- | --- |
+| `NetworkHost.open` | Allocate one session per connection. Admission and authentication follow. |
+| `NetworkHost.denial` | Return a denial message or null. The host owns access rules. |
+| `authenticated` | Identity proof succeeded. RakNet completed the encrypted handshake or the transport bound the key. |
+| `resourcePack` | Return a preloaded pack or null. Network checks requests and sends the stack and chunks. |
+| `publish` | Receive pack, queue, admission, play and closure notifications. Queue positions start at one. |
+| `beginStartGame` | Prepare the host's world and send bootstrap packets. A host deferring play must set the preparing state and transition to play when ready. |
+| `acceptPacket`, `onPacket` | Apply optional early filters and receive decoded input. Validate and execute gameplay in the host. |
+| `send`, `execute` | Send on the owning event loop. Schedule work from other threads with `execute`. |
+| `traffic`, `connectionMetrics`, `protocolVersion`, `remoteAddress` | Inspect counters, transport diagnostics and the installed protocol. |
+| `kick`, `onClose` | Initiate disconnect and release host resources. Network releases admission even if cleanup fails. |
 
-Edit and commit network sources here. Local SteorraBE builds include uncommitted Network edits. Merge changes into Network's `main` branch before publishing dependent SteorraBE changes. Each server release records the Network commit used for the build.
+Each connection has ordered callbacks. Hosts share no session state by default.
+Authentication runs on bounded concurrent virtual threads. The host must offload
+disk access and terrain generation. Do not block an event loop waiting for
+`drain` or server closure. `BedrockPacketCodec.encode` returns a caller-owned
+Netty buffer. `BedrockBatch.encode` releases temporary buffers itself.
 
-## License
+## Optional NetherNet
 
-[Apache License 2.0](LICENSE)
+Only the separate `nethernet` project uses Cloudburst and libdatachannel. It
+provides HTTP signaling, WebRTC, key binding and SCTP pacing via
+`ServiceLoader<NetherNetProvider>`. Build it after installing the main JAR.
+
+```sh
+mvn -f nethernet/pom.xml clean install -Dsteorra.soak=true
+```
+
+Build SteorraBE with `-Pnethernet` and set `nethernet.enabled` to `true`.
+The provider uses pinned OpenCollab snapshots. It shares the same host, packet
+codecs, admission limits and session lifecycle as RakNet. The default build
+does not resolve these snapshots. Removing this provider entirely would remove
+the existing NetherNet transport.
+
+## Updating the wire protocol
+
+1. Check the release tag in [Mojang's protocol schemas](https://github.com/Mojang/bedrock-protocol-docs/tree/v1.26.70/json).
+   Run `python tools/check_protocol.py /path/to/bedrock-protocol-docs` against
+   that checkout. It compares declared packet IDs and protocol numbers. Four
+   compatibility readers without tagged schemas retain their previous IDs.
+2. Update `BedrockProtocol`, the single supported version and ID table.
+   Review the dispatch switches in `BedrockPacketCodec` and `ClientRequests`
+   plus affected packet records. Review auth, encryption or framing only if
+   their wire formats changed.
+3. Review `bedrock.registry`, `BedrockInventoryCodec` and `bedrock.world`
+   for palette, item and chunk format changes. Hosts supply NBT, item
+   definitions, creative groups, read-only chunk views and runtime ID mappings.
+   SteorraBE selects its world, items, entities, commands and forms.
+4. Refresh byte fixtures and the server's protocol setting and data. Run the
+   independent suites, server integration and device checklist. A passing ID
+   check alone cannot establish payload or live client compatibility.
+
+See [migration inventory](MIGRATION.md) for the former subsystem locations.

@@ -4,12 +4,12 @@ on:
   push:
     branches: ['**']
   pull_request:
-    branches: [main]
+    branches: [main, rewrite/v2]
   workflow_dispatch:
     inputs:
       server_ref:
         description: SteorraBE branch, tag or commit to test against
-        default: main
+        default: rewrite/v2
         required: true
         type: string
 
@@ -17,72 +17,78 @@ permissions:
   contents: read
 
 concurrency:
-  group: network-tests-${{ github.event_name }}-${{ github.ref }}-${{ inputs.server_ref || 'main' }}
+  group: network-tests-${{ github.event_name }}-${{ github.ref }}-${{ inputs.server_ref || 'rewrite/v2' }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
+  network:
+    name: Standalone (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        working-directory: SteorraBE
     steps:
-      - name: Check out Network
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          path: Network
           persist-credentials: false
-      - name: Check out SteorraBE
-        uses: actions/checkout@v7
-        with:
-          repository: SteorraBE/SteorraBE
-          ref: ${{ inputs.server_ref || 'main' }}
-          path: SteorraBE
-          persist-credentials: false
-      - name: Check server compatibility
-        shell: pwsh
-        run: |
-          git log -1 --format="SteorraBE %H %s"
-          [xml]$pom = Get-Content -Raw steorra/pom.xml
-          $sources = $pom.project.build.plugins.plugin.executions.execution.configuration.sources.source
-          foreach ($root in @('../../Network', '../../Network/tests')) {
-            if (!(Test-Path "steorra/$root") -or $sources -notcontains ('${project.basedir}/' + $root)) {
-              throw "SteorraBE must include $root as a Maven source. Select a server revision with standalone Network support (78fda64 or later)."
-            }
-          }
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: SteorraBE/steorra/pom.xml
-      - name: Run tests on Linux
-        if: runner.os == 'Linux'
-        run: sh mvnw -B -ntp -f steorra/pom.xml "-Dsteorra.soak=${{ github.event_name == 'workflow_dispatch' }}" "-Dsteorra.load=${{ github.event_name == 'workflow_dispatch' }}" clean test
-      - name: Run tests on Windows
-        if: runner.os == 'Windows'
-        run: .\mvnw.cmd -B -ntp -f steorra/pom.xml "-Dsteorra.soak=${{ github.event_name == 'workflow_dispatch' }}" "-Dsteorra.load=${{ github.event_name == 'workflow_dispatch' }}" clean test
-      - name: Verify Network tests ran
-        shell: pwsh
-        run: |
-          $reports = Get-ChildItem steorra/target/surefire-reports -Filter 'TEST-com.jaiden.steorra.core.network.*.xml'
-          $count = 0
-          foreach ($report in $reports) {
-            $suite = ([xml](Get-Content -LiteralPath $report.FullName -Raw)).testsuite
-            $count += [int]$suite.tests - [int]$suite.skipped
-          }
-          if ($count -eq 0) { throw 'No Network tests ran. Check the SteorraBE revision.' }
-          "Passed $count Network tests." >> $env:GITHUB_STEP_SUMMARY
-      - name: Upload test reports
+      - run: mvn -B -ntp clean package "-Dsteorra.soak=true"
+      - uses: actions/upload-artifact@v7
         if: always()
-        uses: actions/upload-artifact@v7
         with:
           name: network-tests-${{ matrix.os }}
+          path: target/surefire-reports/
+
+  nethernet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -ntp install -DskipTests
+      - run: mvn -B -ntp -f nethernet/pom.xml clean package -Dsteorra.soak=true
+
+  integration:
+    needs: network
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: Network
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: SteorraBE/SteorraBE
+          ref: ${{ inputs.server_ref || 'rewrite/v2' }}
+          path: SteorraBE
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: mvn -B -ntp -f Network/pom.xml install -DskipTests
+      - name: Verify the installed artifact with the server
+        working-directory: SteorraBE
+        run: |
+          sh mvnw -B -ntp clean package -Dsteorra.load=true -Dsteorra.soak=true
+          python3 .github/check_network.py
+          python3 .github/smoke_test.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: integration-tests
           path: SteorraBE/steorra/target/surefire-reports/
-          if-no-files-found: warn
