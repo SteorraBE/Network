@@ -1,5 +1,6 @@
 package com.jaiden.steorra.core.network.nethernet;
 
+import com.jaiden.steorra.core.network.NetworkPolicy;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.cloudburstmc.netty.channel.nethernet.AddressSource;
 import org.cloudburstmc.netty.channel.nethernet.NetherNetClientChannel;
@@ -24,9 +25,11 @@ class NetherNetLifecycleTest {
             }
             @Override public boolean isActive() { return true; }
         };
-        var handler = new NetherNetSession(client);
+        var policy = new NetworkPolicy(java.util.Map.of());
+        var handler = new NetherNetSession(client, policy);
         var channel = new EmbeddedChannel(handler);
         try {
+            assertEquals(1, policy.summary().connections());
             assertFalse(handler.isClosed());
             assertTrue(channel.runScheduledPendingTasks() >= 0);
             if (remove) channel.pipeline().remove(handler);
@@ -34,6 +37,7 @@ class NetherNetLifecycleTest {
             channel.advanceTimeBy(2, TimeUnit.SECONDS);
             assertEquals(-1, channel.runScheduledPendingTasks());
             assertTrue(handler.isClosed());
+            assertEquals(0, policy.summary().connections());
             assertFalse(handler.canSendChunks());
             assertFalse(handler.scheduleNanos(() -> fail("late work"), 0));
         } finally {

@@ -22,19 +22,42 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
     private static final int MAX_BATCH_SIZE = 8 * 1024 * 1024;
 
     private final NetherNetChannel channel;
-    private final BedrockSession session = new BedrockSession(this);
+    private final NetworkPolicy policy;
+    private final BedrockSession session;
+    private ScheduledFuture<?> activationDeadline;
     private ScheduledFuture<?> maintenance;
     private volatile boolean stopped;
 
     NetherNetSession(NetherNetChannel channel) {
+        this(channel, NetworkPolicy.current());
+    }
+
+    NetherNetSession(NetherNetChannel channel, NetworkPolicy policy) {
         this.channel = channel;
+        this.policy = policy;
+        this.session = new BedrockSession(this, policy);
+    }
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext context) {
+        if (!policy.attach(session)) {
+            stop();
+            context.close();
+            return;
+        }
+        activationDeadline = context.executor().schedule(() -> {
+            stop();
+            context.close();
+        }, 10, TimeUnit.SECONDS);
     }
 
     @Override
     public void channelActive(ChannelHandlerContext context) {
         if (stopped || maintenance != null) return;
-        if (!NetworkPolicy.current().allow(remoteAddress().getAddress(), false, true, System.nanoTime())) {
-            close("connection limit");
+        activationDeadline.cancel(false);
+        if (!policy.allow(remoteAddress().getAddress(), false, true, System.nanoTime())) {
+            stop();
+            context.close();
             return;
         }
         maintenance = context.executor().scheduleAtFixedRate(session::checkConnection, 1, 1, TimeUnit.SECONDS);
@@ -43,6 +66,7 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
 
     @Override
     protected void channelRead0(ChannelHandlerContext context, ByteBuf batch) {
+        if (stopped || maintenance == null) return;
         if (!batch.isReadable() || batch.readableBytes() > MAX_BATCH_SIZE) {
             close("invalid Bedrock batch length");
             return;
@@ -67,6 +91,7 @@ final class NetherNetSession extends SimpleChannelInboundHandler<ByteBuf> implem
     private void stop() {
         if (stopped) return;
         stopped = true;
+        if (activationDeadline != null) activationDeadline.cancel(false);
         if (maintenance != null) maintenance.cancel(false);
         session.close();
     }

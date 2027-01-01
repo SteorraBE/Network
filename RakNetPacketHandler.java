@@ -199,7 +199,8 @@ public final class RakNetPacketHandler extends SimpleChannelInboundHandler<Datag
         if (oldSession != null) {
             oldSession.close("new handshake");
         }
-        RakNetSession session = new RakNetSession(ctx, sender, mtu, clientGuid);
+        RakNetSession session = new RakNetSession(ctx, sender, mtu, clientGuid, policy);
+        if (!session.tryAdmit()) return;
         sessions.put(sender, session);
 
         ByteBuf output = Unpooled.buffer(64);

@@ -25,6 +25,9 @@ public final class NetworkPolicy {
     private final Source overflow;
     private final Semaphore authentication = new Semaphore(32);
     private final Set<BedrockSession> sessions = new HashSet<>();
+    private final Set<BedrockSession> pendingLogins = new HashSet<>();
+    private static final int BUFFER_LIMIT = 64 * 1024 * 1024;
+    private int buffered;
     private boolean draining;
     public final NetworkTraffic traffic = new NetworkTraffic();
     private long downloads, refusals, completedPacks, chunkBytes;
@@ -44,10 +47,32 @@ public final class NetworkPolicy {
     public synchronized void sentPackChunk(int length) { chunkBytes += length; }
 
     public synchronized boolean attach(BedrockSession session) {
-        return !draining && sessions.add(session);
+        if (draining) return false;
+        if (sessions.contains(session)) return true;
+        if (sessions.size() >= 1024 || pendingLogins.size() >= 128) return false;
+        pendingLogins.add(session);
+        return sessions.add(session);
     }
 
-    public synchronized void detach(BedrockSession session) { sessions.remove(session); }
+    public synchronized void loginComplete(BedrockSession session) {
+        pendingLogins.remove(session);
+    }
+
+    public synchronized void detach(BedrockSession session) {
+        pendingLogins.remove(session);
+        sessions.remove(session);
+    }
+
+    public synchronized void reserveIncoming(int bytes) {
+        if (bytes < 0 || bytes > BUFFER_LIMIT - buffered)
+            throw new IllegalArgumentException("Global RakNet incoming buffer limit");
+        buffered += bytes;
+    }
+
+    public synchronized void releaseIncoming(int bytes) {
+        if (bytes < 0 || bytes > buffered) throw new IllegalStateException("Invalid incoming buffer release");
+        buffered -= bytes;
+    }
 
     public void drain() {
         List<BedrockSession> pending;

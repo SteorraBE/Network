@@ -520,6 +520,22 @@ class BedrockSessionTest {
         }
     }
 
+    @Test
+    void pendingLimitIsIndependentOfAuthenticationWorkers() {
+        var policy = new com.jaiden.steorra.core.network.NetworkPolicy(java.util.Map.of());
+        var first = new BedrockSession(new Transport(), policy);
+        assertTrue(policy.attach(first));
+        for (int i = 1; i < 128; i++) assertTrue(policy.attach(new BedrockSession(new Transport(), policy)));
+        var next = new BedrockSession(new Transport(), policy);
+        assertFalse(policy.attach(next));
+        assertTrue(policy.beginAuthentication());
+        policy.endAuthentication();
+        policy.loginComplete(first);
+        assertTrue(policy.attach(next));
+        next.close();
+        assertTrue(policy.attach(new BedrockSession(new Transport(), policy)));
+    }
+
     static final class Transport implements BedrockTransport {
         private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
         final List<byte[]> sent = new ArrayList<>();

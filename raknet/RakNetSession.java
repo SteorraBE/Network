@@ -1,6 +1,7 @@
 package com.jaiden.steorra.core.network.raknet;
 
 import com.jaiden.steorra.core.TimingsProfiler;
+import com.jaiden.steorra.core.network.NetworkPolicy;
 import com.jaiden.steorra.core.network.RakNetConstants;
 import com.jaiden.steorra.core.network.RakNetInfo;
 import com.jaiden.steorra.core.network.bedrock.BedrockProtocol;
@@ -29,6 +30,9 @@ public final class RakNetSession implements BedrockTransport {
     private static final int MAX_RELIABLE_HISTORY = 8192;
     private static final int MAX_SPLIT_COUNT = 4096;
     private static final int MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+    private static final int ORDERED_OVERHEAD = 256;
+    private static final int MAX_INCOMING_PARTS = 2048;
+    private final NetworkPolicy policy;
     private int orderedCount;
     private int bufferedBytes;
     private static final int MAX_REASSEMBLED_BYTES = 16 * 1024 * 1024;
@@ -71,18 +75,25 @@ public final class RakNetSession implements BedrockTransport {
     private int outgoingReliableIndex;
     private final int[] outgoingSequenceIndex = new int[MAX_ORDER_CHANNELS];
     private int outgoingSplitId;
-    private long lastReceiveMillis = System.currentTimeMillis();
+    private final long openedMillis = System.currentTimeMillis();
+    private long lastReceiveMillis = openedMillis;
     private volatile double smoothedRttMillis = -1.0;
     private volatile long retransmissions;
     private double rttVarianceMillis;
     private long retransmitTimeoutMillis = RakNetConstants.RETRANSMIT_TIMEOUT_MILLIS;
 
     public RakNetSession(ChannelHandlerContext context, InetSocketAddress remoteAddress, int mtu, long clientGuid) {
+        this(context, remoteAddress, mtu, clientGuid, NetworkPolicy.current());
+    }
+
+    public RakNetSession(ChannelHandlerContext context, InetSocketAddress remoteAddress, int mtu, long clientGuid,
+                         NetworkPolicy policy) {
+        this.policy = policy;
         this.context = context;
         this.remoteAddress = remoteAddress;
         this.mtu = Math.max(RakNetConstants.MIN_MTU, Math.min(mtu, RakNetConstants.MAX_MTU));
         this.clientGuid = clientGuid;
-        this.bedrockSession = new BedrockSession(this);
+        this.bedrockSession = new BedrockSession(this, policy);
         Arrays.fill(this.latestSequenceIndex, -1);
         for (int i = 0; i < MAX_ORDER_CHANNELS; i++) {
             this.orderedBuffers.add(new HashMap<>());
@@ -92,6 +103,10 @@ public final class RakNetSession implements BedrockTransport {
     @Override
     public InetSocketAddress remoteAddress() {
         return remoteAddress;
+    }
+
+    public boolean tryAdmit() {
+        return !isClosed() && policy.attach(bedrockSession);
     }
 
     public int mtu() {
@@ -125,13 +140,12 @@ public final class RakNetSession implements BedrockTransport {
 
     public void handleDatagram(ByteBuf datagram) {
         if (isClosed()) return;
-        lastReceiveMillis = System.currentTimeMillis();
-        if (datagram.readableBytes() < 4) {
+        if (datagram.readableBytes() < 8) {
             return;
         }
 
         int flags = datagram.readUnsignedByte();
-        if ((flags & 0x80) == 0) {
+        if ((flags & 0xe0) != 0x80) {
             return;
         }
 
@@ -150,11 +164,9 @@ public final class RakNetSession implements BedrockTransport {
             while (datagram.isReadable() && !isClosed()) {
                 if (++frames > 256) throw new IllegalArgumentException("RakNet frame limit");
                 RakNetFrame frame = decodeFrame(datagram);
-                if (frame == null) {
-                    break;
-                }
                 receiveFrame(frame);
             }
+            if (!isClosed()) lastReceiveMillis = System.currentTimeMillis();
         } finally {
             TimingsProfiler.endSection("Frames");
         }
@@ -162,7 +174,6 @@ public final class RakNetSession implements BedrockTransport {
 
     public void handleAcknowledgement(ByteBuf packet, boolean negative) {
         if (isClosed()) return;
-        lastReceiveMillis = System.currentTimeMillis();
         if (packet.readableBytes() < 2) {
             return;
         }
@@ -204,6 +215,7 @@ public final class RakNetSession implements BedrockTransport {
                 current = RakNetCodec.incrementTriad(current);
             }
         }
+        if (expanded > 0 && !packet.isReadable()) lastReceiveMillis = System.currentTimeMillis();
     }
 
     public void tick(long nowMillis) {
@@ -216,14 +228,14 @@ public final class RakNetSession implements BedrockTransport {
         long timeout = state == State.CONNECTED
                 ? RakNetConstants.SESSION_TIMEOUT_MILLIS
                 : RakNetConstants.HANDSHAKE_TIMEOUT_MILLIS;
-        if (nowMillis - lastReceiveMillis > timeout) {
+        if (nowMillis - (state == State.CONNECTED ? lastReceiveMillis : openedMillis) > timeout) {
             close("timeout");
             return;
         }
 
         splitPackets.values().removeIf(group -> {
             if (nowMillis - group.createdAtMillis <= SPLIT_TIMEOUT_MILLIS) return false;
-            bufferedBytes -= group.totalBytes;
+            releaseBytes(group.reservedBytes());
             return true;
         });
 
@@ -307,7 +319,7 @@ public final class RakNetSession implements BedrockTransport {
         pendingReliableFrames.clear();
         splitPackets.clear();
         orderedBuffers.forEach(Map::clear);
-        bufferedBytes = 0;
+        releaseBytes(bufferedBytes);
         orderedCount = 0;
         bedrockSession.close();
         System.out.println("[RakNet] Session " + remoteAddress + " closed: " + reason);
@@ -335,7 +347,7 @@ public final class RakNetSession implements BedrockTransport {
 
     private RakNetFrame decodeFrame(ByteBuf buffer) {
         if (buffer.readableBytes() < 3) {
-            return null;
+            throw new IllegalArgumentException("Truncated RakNet frame");
         }
 
         int flags = buffer.readUnsignedByte();
@@ -343,7 +355,7 @@ public final class RakNetSession implements BedrockTransport {
         boolean split = (flags & 0x10) != 0;
         int bitLength = buffer.readUnsignedShort();
         int byteLength = (bitLength + 7) >>> 3;
-        if (byteLength > buffer.readableBytes()) {
+        if (byteLength == 0 || byteLength > buffer.readableBytes()) {
             throw new IllegalArgumentException("Invalid RakNet frame length " + byteLength);
         }
 
@@ -377,7 +389,7 @@ public final class RakNetSession implements BedrockTransport {
             long count = buffer.readUnsignedInt();
             splitId = buffer.readUnsignedShort();
             long index = buffer.readUnsignedInt();
-            if (count <= 0 || count > MAX_SPLIT_COUNT || index >= count) {
+            if (count < 2 || count > MAX_INCOMING_PARTS || index >= count) {
                 throw new IllegalArgumentException("Invalid RakNet split metadata: count=" + count + ", index=" + index);
             }
             splitCount = (int) count;
@@ -418,22 +430,29 @@ public final class RakNetSession implements BedrockTransport {
         SplitAccumulator accumulator = splitPackets.get(frame.splitId());
         if (accumulator == null) {
             if (splitPackets.size() >= 64) throw new IllegalArgumentException("Too many partial messages");
+            reserveBytes(SplitAccumulator.overhead(frame.splitCount()) + frame.payload().length);
             accumulator = new SplitAccumulator(frame);
             splitPackets.put(frame.splitId(), accumulator);
         } else if (accumulator.splitCount != frame.splitCount() || accumulator.orderChannel != frame.orderChannel()
                 || accumulator.orderIndex != frame.orderIndex() || accumulator.sequenceIndex != frame.sequenceIndex()
                 || accumulator.reliability != frame.reliability()) {
             throw new IllegalArgumentException("Inconsistent RakNet fragments");
+        } else {
+            if (accumulator.parts[frame.splitIndex()] != null) return null;
+            reserveBytes(frame.payload().length);
         }
-        if (accumulator.parts[frame.splitIndex()] != null) return null;
-        reserveBytes(frame.payload().length);
         accumulator.add(frame.splitIndex(), frame.payload());
         if (!accumulator.complete()) {
             return null;
         }
+        policy.reserveIncoming(accumulator.totalBytes);
         splitPackets.remove(frame.splitId());
-        bufferedBytes -= accumulator.totalBytes;
-        return accumulator.reassemble(frame);
+        try {
+            return accumulator.reassemble(frame);
+        } finally {
+            policy.releaseIncoming(accumulator.totalBytes);
+            releaseBytes(accumulator.reservedBytes());
+        }
     }
 
     private void receiveOrderedOrSequenced(RakNetFrame frame) {
@@ -465,7 +484,7 @@ public final class RakNetSession implements BedrockTransport {
         if (orderedCount >= 4096) {
             throw new IllegalArgumentException("RakNet ordered-frame buffer overflow");
         }
-        reserveBytes(frame.payload().length);
+        reserveBytes(ORDERED_OVERHEAD + frame.payload().length);
         orderedCount++;
         buffer.computeIfAbsent(frame.orderIndex(), ignored -> new ArrayList<>()).add(frame);
     }
@@ -473,7 +492,13 @@ public final class RakNetSession implements BedrockTransport {
     private void reserveBytes(int length) {
         if (length > MAX_BUFFERED_BYTES - bufferedBytes)
             throw new IllegalArgumentException("RakNet incoming buffer limit");
+        policy.reserveIncoming(length);
         bufferedBytes += length;
+    }
+
+    private void releaseBytes(int length) {
+        policy.releaseIncoming(length);
+        bufferedBytes -= length;
     }
 
     private void flushOrderedChannel(int channel) {
@@ -486,7 +511,7 @@ public final class RakNetSession implements BedrockTransport {
             }
 
             orderedCount -= frames.size();
-            for (var frame : frames) bufferedBytes -= frame.payload().length;
+            for (var frame : frames) releaseBytes(ORDERED_OVERHEAD + frame.payload().length);
             RakNetFrame ordered = null;
             RakNetFrame newestSequenced = null;
             for (RakNetFrame candidate : frames) {
@@ -896,6 +921,14 @@ public final class RakNetSession implements BedrockTransport {
             this.sequenceIndex = first.sequenceIndex();
             this.orderIndex = first.orderIndex();
             this.orderChannel = first.orderChannel();
+        }
+
+        private static int overhead(int count) {
+            return 256 + 40 * count;
+        }
+
+        private int reservedBytes() {
+            return overhead(splitCount) + totalBytes;
         }
 
         private void add(int index, byte[] payload) {

@@ -19,6 +19,12 @@ See the [client support matrix](CLIENT_SUPPORT.md) for the protocol target, tran
 
 [BedrockSession](bedrock/BedrockSession.java) owns login, packet dispatch, world transfers and connection lifecycle. Each connection has its own gameplay handlers in `bedrock/`. Keep mutable gameplay state on the handler that uses it. Schedule work from other threads through the session transport.
 
+### Connection limits
+
+RakNet and NetherNet share 1,024 application sessions. Up to 128 can be waiting for login and resource packs, including up to 32 simultaneous authentication jobs. RakNet handshakes and NetherNet channel activation each have a 10-second deadline.
+
+RakNet reserves up to 16 MiB per session and 64 MiB across sessions for ordered frames and incomplete messages. The global budget includes estimated metadata and temporary reassembly space. Incoming split messages require 2 to 2,048 nonempty parts. These limits cover application buffering, not the full JVM or transport memory footprint.
+
 ### Chat and command limits
 
 A session can send a burst of six chat messages, with the allowance replenished over four seconds. Chat is capped at 256 Unicode code points. Slash commands and command packets share a separate allowance of five commands per two seconds. Excess messages and commands are dropped before plugin dispatch.

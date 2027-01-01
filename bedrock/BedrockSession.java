@@ -142,8 +142,8 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     private final BedrockAuthService authentication;
-    private final NetworkPolicy policy = NetworkPolicy.current();
-    private final NetworkPolicy.Bucket packets = policy.packetBudget();
+    private final NetworkPolicy policy;
+    private final NetworkPolicy.Bucket packets;
     private final NetworkPolicy.Bucket inboundBytes = new NetworkPolicy.Bucket(16 * 1024 * 1024, 2);
     private final NetworkPolicy.Bucket decodedBytes = new NetworkPolicy.Bucket(32 * 1024 * 1024, 2);
     private final NetworkPolicy.Bucket settingsRequests = new NetworkPolicy.Bucket(4, 2);
@@ -206,6 +206,16 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
     }
 
     BedrockSession(BedrockTransport transport, BedrockAuthService authentication) {
+        this(transport, authentication, NetworkPolicy.current());
+    }
+
+    public BedrockSession(BedrockTransport transport, NetworkPolicy policy) {
+        this(transport, AUTH_SERVICE, policy);
+    }
+
+    private BedrockSession(BedrockTransport transport, BedrockAuthService authentication, NetworkPolicy policy) {
+        this.policy = policy;
+        this.packets = policy.packetBudget();
         this.authentication = authentication;
         this.transport = transport;
         Server server = Server.getInstance();
@@ -665,6 +675,7 @@ public final class BedrockSession implements BlockChangeListener, BlockBreakProg
                 }
                 policy.completedPacks();
                 admission = policy.reserve(identity, System.nanoTime());
+                policy.loginComplete(this);
                 admit(admission.decision());
             }
         }
